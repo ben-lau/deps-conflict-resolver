@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { resolveConfig } from 'vite';
 import { createRequire } from 'node:module';
-import { createResolver } from '../../src/core/resolver';
+import { createResolver } from '../../src';
 import { createDependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { createWorkspaceDetector } from '../../src/core/workspace-detector';
 import * as packageManager from '../../src/core/package-manager-adapter';
@@ -1113,7 +1113,7 @@ describe('diagnostics and deterministic offline operation', () => {
     },
   );
 
-  it('reuses the current hoisted alias target on the first offline refresh', async () => {
+  it('keeps the published alias paths until the next offline preparation', async () => {
     const root = project({
       workspaces: ['packages/*'],
       dependencies: { legacy: '1.0.0', vue: '3.5.0', vue2: 'npm:vue@^2' },
@@ -1122,6 +1122,7 @@ describe('diagnostics and deterministic offline operation', () => {
     pkg(root, 'vue', { version: '3.5.0' });
     const old = pkg(root, 'store-old', { name: 'vue', version: '2.6.14' });
     const fresh = pkg(root, 'store-new', { name: 'vue', version: '2.7.16' });
+    const incompatible = pkg(root, 'store-incompatible', { name: 'vue', version: '3.5.0' });
     const link = join(root, 'node_modules/vue2');
     symlinkSync(old, link, 'junction');
     const app = join(root, 'packages/app');
@@ -1130,12 +1131,26 @@ describe('diagnostics and deterministic offline operation', () => {
     createRequire(join(app, 'package.json')).resolve('vue2/package.json');
     const resolver = await createResolver({ ...baseOptions(app), offline: true, strict: true });
     expect(resolver.getAnalysisResult()!.aliasMappings[0]!.resolvedVersion).toBe('2.6.14');
+    const fingerprint = resolver.getResolutionFingerprint();
+    rmSync(link);
+    symlinkSync(incompatible, link, 'junction');
+
+    const paths = resolver.getAliasPathMappings();
+    expect(paths).toEqual([{ aliasName: 'vue2', originalName: 'vue', path: old }]);
+    paths[0]!.path = incompatible;
+    paths.pop();
+    expect(resolver.getAliasPathMappings()).toEqual([
+      { aliasName: 'vue2', originalName: 'vue', path: old },
+    ]);
+    expect(resolver.getResolutionFingerprint()).toBe(fingerprint);
+
     rmSync(link);
     symlinkSync(fresh, link, 'junction');
     resolver.invalidate();
     await resolver.initialize();
     expect(resolver.getAnalysisResult()!.aliasMappings[0]!.resolvedVersion).toBe('2.7.16');
     expect(resolver.getAliasPathMappings()[0]!.path).toBe(fresh);
+    expect(resolver.getResolutionFingerprint()).not.toBe(fingerprint);
     expect(resolver.resolveModule('vue', join(legacy, 'index.js'))).toBe('vue2');
   });
 

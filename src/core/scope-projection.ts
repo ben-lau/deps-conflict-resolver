@@ -1,7 +1,11 @@
-import type { AliasMapping } from '../types';
+import type { AliasMapping, PackageJson } from '../types';
 import { canonicalPath, findPackagePath } from '../utils/fs';
 import { isValidRange, isValidVersion, rangesIntersect, satisfies } from '../utils/semver';
-import type { DependencyRequirement, VersionSpecResolver } from '../utils/version-spec';
+import {
+  declaredDependencies,
+  type DependencyRequirement,
+  type VersionSpecResolver,
+} from '../utils/version-spec';
 import {
   collectWorkspaceEntryNames,
   getInstalledDependency,
@@ -298,13 +302,34 @@ export function recordScopeRequestNames(
   graph: InstalledDependencyGraph,
   plans: readonly PlannedAlias[],
   conflictPackages: readonly string[],
+  host?: { projectRoot: string; manifest: PackageJson },
 ): void {
+  if (plans.length === 0) return;
   const conflicts = new Set(conflictPackages);
+  let hostRequests: Map<string, string[]> | undefined;
+  if (host) {
+    hostRequests = new Map();
+    const affected = new Set(plans.flatMap(({ mapping }) => mapping.importerPaths));
+    const { projectRoot, manifest } = host;
+    const declared = Object.assign(declaredDependencies(manifest), manifest.peerDependencies);
+    // Host requests can enter the same physical scope under a name that was
+    // never configured as an entry for peer conflict analysis.
+    for (const request of Object.keys(declared)) {
+      if (conflicts.has(request)) continue;
+      const path = findPackagePath(request, projectRoot);
+      if (path === null || !affected.has(path)) continue;
+      const requests = hostRequests.get(path) ?? [];
+      requests.push(request);
+      hostRequests.set(path, requests);
+    }
+  }
   for (const { mapping } of plans) {
     const importers = new Set(mapping.importerPaths);
     const names = new Set<string>();
     // A request participates when both endpoints belong to the physical scope.
     for (const path of importers) {
+      const requests = hostRequests?.get(path);
+      if (requests) for (const request of requests) names.add(request);
       for (const [request, child] of graph.nodes.get(path)?.resolvedChildren ?? []) {
         if (importers.has(child) && !conflicts.has(request)) names.add(request);
       }

@@ -12,12 +12,21 @@ const NPM_ALIAS_PATTERN = /^npm:(@?[^@]+)@(.+)$/;
  * 解析 npm 别名格式 (npm:package@version)
  * @returns [targetPackage, versionSpec] 或 null
  */
-export function parseNpmAlias(versionSpec: string): [string, string] | null {
+export function parseNpmAlias(versionSpec: unknown): [string, string] | null {
+  if (typeof versionSpec !== 'string') return null;
   const match = versionSpec.match(NPM_ALIAS_PATTERN);
   if (match?.[1] && match?.[2]) {
     return [match[1], match[2]];
   }
   return null;
+}
+
+export function declaredDependencies(manifest: PackageJson | null): Record<string, string> {
+  return {
+    ...manifest?.dependencies,
+    ...manifest?.devDependencies,
+    ...manifest?.optionalDependencies,
+  };
 }
 
 export function getRuntimeDependencySpec(

@@ -212,7 +212,7 @@ export class PackageInstaller {
       }
 
       const pkgJson = readPackageJsonCached(aliasPath);
-      if (!pkgJson) {
+      if (!pkgJson || (pkgJson.version != null && typeof pkgJson.version !== 'string')) {
         logger.debug(`Failed to verify version: unable to read/parse ${pkgJsonPath}`);
         return {
           matches: false,

@@ -1,7 +1,12 @@
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import type { PackageJson } from '../types';
 import type { PhysicalPeerRequest } from './planning-types';
-import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/fs';
+import {
+  canonicalPath,
+  findPackagePath,
+  readPackageJsonCached,
+  relativeWithinDirectory,
+} from '../utils/fs';
 import { getEffectivePeerDependencies, type EffectivePeerEntry } from '../utils/peer-overrides';
 import {
   getDependencyRequirement,
@@ -87,9 +92,9 @@ function findRootRequests(
 
       // Follow installed workspace links. Explicit workspace dependencies can
       // also be injected copies under node_modules.
-      const location = relative(workspace, dependency);
       if (dependency === host) continue;
-      if (isAbsolute(location) || location === '..' || location.startsWith('..' + sep)) continue;
+      const location = relativeWithinDirectory(workspace, dependency);
+      if (location === undefined) continue;
       const workspaceSpec = typeof spec === 'string' && spec.startsWith('workspace:');
       if (location.split(sep).includes('node_modules') && !workspaceSpec) {
         continue;

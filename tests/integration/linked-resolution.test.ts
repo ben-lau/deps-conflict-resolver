@@ -222,12 +222,21 @@ async function bundle(
     });
     return require(join(outDir, 'entry.cjs')).version;
   }
+  return webpackBundle(app, options, { resolve: { alias: aliases, symlinks: !preserveSymlinks } });
+}
+
+async function webpackBundle(
+  app: string,
+  options: PluginConfig,
+  config: Pick<webpack.Configuration, 'resolve' | 'externals'>,
+): Promise<unknown> {
+  const outDir = join(app, 'dist');
   const compiler = webpack({
     context: app,
     mode: 'development',
     target: 'node',
     entry: './entry.cjs',
-    resolve: { alias: aliases, symlinks: !preserveSymlinks },
+    ...config,
     output: { path: outDir, filename: 'entry.cjs', library: { type: 'commonjs2' } },
     plugins: [new DepsConflictResolverWebpackPlugin(options)],
   });
@@ -280,6 +289,42 @@ it('rejects a manifestless directory shadowing a verified workspace alias in web
   await expect(compilation).rejects.toThrow(provider);
   await expect(compilation).rejects.toThrow(wrongEntry);
   expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+});
+
+describe('webpack ignored aliases', () => {
+  const options = { dependencies: ['legacy'], offline: true, strict: true };
+  const resolve = { alias: { vue2: false as const } };
+
+  it('rejects a strict automatic redirect that webpack ignores before emitting', async () => {
+    const app = fixture(true, '');
+    const compilation = webpackBundle(app, options, { resolve });
+    await expect(compilation).rejects.toThrow(
+      /PEER_PROVIDER_MISMATCH.*"vue".*vue@2\.7\.16.*ignored/s,
+    );
+    await expect(compilation).rejects.toThrow(join(app, '../packages/legacy/index.js'));
+    expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+  });
+
+  it('allows an explicit hook to redirect to an ignored module', async () => {
+    const app = fixture(true, '');
+    expect(
+      await webpackBundle(
+        app,
+        {
+          ...options,
+          hooks: { beforeResolve: (request) => (request === 'vue' ? 'vue2' : undefined) },
+        },
+        { resolve },
+      ),
+    ).toBeUndefined();
+  });
+
+  it('allows an automatic redirect with an explicit webpack external', async () => {
+    const app = fixture(true, '');
+    expect(
+      await webpackBundle(app, options, { resolve, externals: { vue: 'commonjs vue2' } }),
+    ).toBe('2.7.16-require');
+  });
 });
 
 describe.each(['webpack', 'vite'] as const)('%s alias overrides', (tool) => {

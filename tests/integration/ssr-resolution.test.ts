@@ -613,6 +613,43 @@ describe('SSR alias resolution', () => {
     expect(result.sharedRuntime).toBe(true);
   });
 
+  it('bundles a declared host import of the same physical SSR entry', async () => {
+    const { root, entry } = fixture();
+    const manifestPath = join(root, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.dependencies['legacy-alt'] = 'npm:legacy@1.0.0';
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    symlinkSync(
+      join(root, 'node_modules/legacy'),
+      join(root, 'node_modules/legacy-alt'),
+      'junction',
+    );
+    writeFileSync(
+      entry,
+      readFileSync(entry, 'utf8') +
+        '\nimport { token as alternateToken } from "legacy-alt"; export { runtimeVersion as alternateVersion } from "legacy-alt"; export const sameEntry = token === alternateToken;',
+    );
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+        }),
+      ],
+      build: { ssr: entry },
+    });
+    const result = await import(pathToFileURL(join(root, 'dist/entry.js')).href);
+    expect(result.runtimeVersion).toBe('2.7.16');
+    expect(result.alternateVersion).toBe('2.7.16');
+    expect(result.hostVersion).toBe('3.0.0');
+    expect(result.sameEntry).toBe(true);
+  });
+
   it.for<{ label: string; config: UserConfig; versions: string[] }>([
     {
       label: 'environment externals override noExternal=true',

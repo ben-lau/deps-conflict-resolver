@@ -39,6 +39,7 @@ type RedirectBuildInfo = NonNullable<NormalModule['buildInfo']> & {
 };
 type ResolveOptions = NonNullable<ResolveData['resolveOptions']>;
 type ResolveCallback = (error?: Error | null) => void;
+type ProviderChecks = { alias?: VerifyPeerProvider; peer?: VerifyPeerProvider };
 
 const emptyResolveOptions: ResolveOptions = {};
 
@@ -294,14 +295,49 @@ class CompilerResolution {
     // The factory also identifies direct compile() calls that prepare lazily.
     const verifyBuild = new WeakMap<NormalModuleFactory, () => void>();
     const aliasFailures = new WeakMap<NormalModuleFactory, Error[]>();
+    const pendingChecks = new WeakMap<NormalModuleFactory, Map<ResolveData, ProviderChecks>>();
     const guarded = Boolean(this.config.strict && compiler.hooks.afterCompile);
     const guardBuild = (factory: NormalModuleFactory) => {
       if (guarded && this.initialized && this.resolver && !verifyBuild.has(factory))
         verifyBuild.set(factory, getResolverBuild(this.resolver).guardGeneration());
     };
+    const verifyAlias = (
+      factory: NormalModuleFactory,
+      verify: VerifyPeerProvider,
+      resource?: string,
+    ): boolean => {
+      try {
+        verify(resource);
+        return true;
+      } catch (error) {
+        let failures = aliasFailures.get(factory);
+        if (!failures) aliasFailures.set(factory, (failures = []));
+        failures.push(error as Error);
+        return false;
+      }
+    };
     compiler.hooks.afterCompile?.tap(PLUGIN_NAME, (compilation) => {
       const factory = compilation.params.normalModuleFactory;
       verifyBuild.get(factory)?.();
+      const pending = pendingChecks.get(factory);
+      if (pending?.size) {
+        // Webpack can return a module directly (e.g. a resolve.alias=false
+        // stub) and skip afterResolve. Check only redirects still outstanding.
+        const ExternalModule = compiler.webpack?.ExternalModule;
+        for (const [{ dependencies }, { alias }] of pending) {
+          if (!alias) continue;
+          const dependency = dependencies[0];
+          const module = dependency && compilation.moduleGraph.getModule(dependency);
+          // Explicit externals delegate loading to the runtime.
+          if (ExternalModule && module instanceof ExternalModule) continue;
+          verifyAlias(
+            factory,
+            alias,
+            (module as NormalModule | undefined)?.resource ?? module?.identifier(),
+          );
+        }
+      }
+      pendingChecks.delete(factory);
       const failures = aliasFailures.get(factory);
       if (failures) compilation.errors.push(...failures);
     });
@@ -391,22 +427,15 @@ class CompilerResolution {
       // within this factory and retry at the start of the next compilation.
       let preparation: Promise<void> | undefined;
       let ready = compiler.watchMode || (compiler.running && runPrepared);
-      const checks = this.config.strict
-        ? new WeakMap<ResolveData, { alias?: VerifyPeerProvider; peer?: VerifyPeerProvider }>()
-        : undefined;
+      const checks = this.config.strict ? new Map<ResolveData, ProviderChecks>() : undefined;
       if (checks) {
+        pendingChecks.set(nmf, checks);
         nmf.hooks.afterResolve?.tap({ name: PLUGIN_NAME, stage: Infinity }, (data) => {
           const check = checks.get(data);
           if (!check) return undefined;
+          checks.delete(data);
           const resource = data.createData.resource;
-          try {
-            check.alias?.(resource);
-          } catch (error) {
-            let failures = aliasFailures.get(nmf);
-            if (!failures) aliasFailures.set(nmf, (failures = []));
-            failures.push(error as Error);
-            return false;
-          }
+          if (check.alias && !verifyAlias(nmf, check.alias, resource)) return false;
           check.peer?.(resource);
           return undefined;
         });

@@ -1,4 +1,4 @@
-import { basename, join, dirname, resolve } from 'path';
+import { basename, join, dirname, isAbsolute, relative, resolve, sep } from 'path';
 import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -33,6 +33,14 @@ export function* iterateParentDirs(startDir: string): Generator<string> {
 
     currentDir = parentDir;
   }
+}
+
+export function relativeWithinDirectory(root: string, directory: string): string | undefined {
+  const location = relative(root, directory);
+  if (isAbsolute(location) || location === '..' || location.startsWith(`..${sep}`)) {
+    return undefined;
+  }
+  return location;
 }
 
 type RequireFn = ReturnType<typeof createRequire>;

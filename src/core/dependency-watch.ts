@@ -15,7 +15,7 @@ import {
   readPackageJsonCached,
   type PackageLookupTrace,
 } from '../utils/fs';
-import { parseNpmAlias } from '../utils/version-spec';
+import { declaredDependencies, parseNpmAlias } from '../utils/version-spec';
 import { getProjectPreparation } from './project-preparation';
 import type { PlannedAnalysisResult } from './planning-types';
 
@@ -145,14 +145,9 @@ export function collectWatchFiles(
   // declared alias slots even when the first analysis needs no redirect.
   if (peers.size > 0) {
     for (const base of new Set([projectRoot, owner])) {
-      const manifest = readPackageJsonCached(base);
-      const declarations = {
-        ...manifest?.dependencies,
-        ...manifest?.devDependencies,
-        ...manifest?.optionalDependencies,
-      };
+      const declarations = declaredDependencies(readPackageJsonCached(base));
       for (const [name, spec] of Object.entries(declarations)) {
-        const alias = typeof spec === 'string' && parseNpmAlias(spec);
+        const alias = parseNpmAlias(spec);
         if (alias && peers.has(alias[0])) watchProvider(projectRoot, name, false);
       }
     }

@@ -9,7 +9,7 @@ import {
   generateAliasName,
   matchesExactVersion,
 } from '../utils/semver';
-import { parseNpmAlias } from '../utils/version-spec';
+import { declaredDependencies, parseNpmAlias } from '../utils/version-spec';
 import type { WorkspaceDetector } from './workspace-detector';
 
 const logger = createLogger('dependency-analyzer');
@@ -54,14 +54,6 @@ export interface InstalledAlias {
 interface AliasDiscovery {
   candidates: readonly InstalledAlias[];
   ambiguity?: ResolverDiagnostic;
-}
-
-function declaredDependencies(manifest: PackageJson | null): Record<string, string> {
-  return {
-    ...manifest?.dependencies,
-    ...manifest?.devDependencies,
-    ...manifest?.optionalDependencies,
-  };
 }
 
 /** The declarations and installed identities for one analysis. */
@@ -121,7 +113,7 @@ export class InstalledAliasInventory {
     ]);
 
     for (const [aliasName, spec] of Object.entries(this.hostDeclarations)) {
-      const parsed = typeof spec === 'string' ? parseNpmAlias(spec) : null;
+      const parsed = parseNpmAlias(spec);
       if (!parsed) continue;
       const [packageName, version] = parsed;
       const aliases = this.hostAliases.get(packageName) ?? [];

@@ -20,6 +20,7 @@ vi.mock('../../../src/core/resolver', () => ({
   getResolverBuild: () => ({
     deferPeerProviderChecks: vi.fn(),
     omitNameProjection: vi.fn(),
+    includeSsrHostRequests: vi.fn(),
     peerProviderRequests: () => [],
     peerProviderCheck: () => undefined,
     trackPackageLookups: vi.fn(),

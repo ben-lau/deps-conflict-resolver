@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   satisfies,
   compare,
+  matchesExactVersion,
   findIntersection,
   findBestVersion,
   rangesIntersect,
@@ -40,6 +41,11 @@ describe('semver utilities', () => {
       expect(compare('1.0.0-alpha', '1.0.0')).toBe(-1);
       expect(compare('1.0.0', '1.0.0-beta')).toBe(1);
     });
+  });
+
+  it('matches cleaned versions and rejects malformed installed versions', () => {
+    expect(matchesExactVersion('v1.0.0', '1.0.0')).toBe(true);
+    expect(matchesExactVersion(1 as unknown as string, '1.0.0')).toBe(false);
   });
 
   describe('findIntersection', () => {

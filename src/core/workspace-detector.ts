@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { createLogger } from '../utils/logger';
 import {
@@ -7,6 +7,7 @@ import {
   findPackagePath,
   iterateParentDirs,
   readPackageJsonCached,
+  relativeWithinDirectory,
 } from '../utils/fs';
 import { observedReadText } from '../utils/dependency-inputs';
 import { isValidRange, isValidVersion } from '../utils/semver';
@@ -34,15 +35,12 @@ const PROTOCOL_PREFIXES: Record<string, VersionProtocol> = {
 };
 
 function isInsideWorkspace(root: string, directory: string): boolean {
-  const location = relative(root, directory);
-  return !isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep);
+  return relativeWithinDirectory(root, directory) !== undefined;
 }
 
 function isWorkspaceSource(root: string, directory: string): boolean {
-  return (
-    isInsideWorkspace(root, directory) &&
-    !relative(root, directory).split(sep).includes('node_modules')
-  );
+  const location = relativeWithinDirectory(root, directory);
+  return location !== undefined && !location.split(sep).includes('node_modules');
 }
 
 /**
