@@ -174,7 +174,10 @@ describe('Vite final configuration', () => {
           plugins: [plugin(options)],
           build: {
             lib: { entry: join(root, 'entry.js'), formats: ['cjs'], fileName: () => 'runtime.cjs' },
-            watch: mode === 'strict build' ? null : {},
+            watch:
+              mode === 'strict build'
+                ? null
+                : { chokidar: { usePolling: true, interval: 30 }, buildDelay: 20 },
           },
         },
         true,
