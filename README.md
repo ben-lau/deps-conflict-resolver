@@ -152,6 +152,8 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 现代 Yarn 优先使用 `.yarnrc.yml` 中的 scope 源。没有 scope 源时，按 `YARN_NPM_REGISTRY_SERVER`、`.yarnrc.yml` 中的全局 `npmRegistryServer`、`https://registry.yarnpkg.com` 的顺序查找。npm、pnpm 和 Yarn Classic 从环境变量和项目或用户的配置中检测 registry，默认使用 `https://registry.npmjs.org`。
 
+`packageManager` 中的 Yarn 版本决定使用哪套配置。未固定版本且 Classic 锁文件与现代配置并存时，在线准备查询本机 Yarn 版本。离线准备和无法确认版本的项目按 Classic 锁文件处理。
+
 版本查询使用自动检测的结果，别名安装继承包管理器自己的配置。显式设置 `registry` 时，版本查询和别名安装优先使用该设置。使用现代 Yarn 时，如目标 scope 的 `npmRegistryServer` 与显式地址冲突，安装前需先将两者对齐。Yarn Classic 无法通过环境变量覆盖含下划线或点号的 scope 键，遇到冲突时请在 `.npmrc` 中对齐该 scope 的源地址。
 
 ## 诊断、准备与离线构建

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import { posix, win32 } from 'path';
 import type { PackageManagerType, ResolvedOptions } from '../types';
 import { createLogger } from '../utils/logger';
-import { readPackageJsonCached } from '../utils/fs';
+import { iterateParentDirs, readPackageJsonCached } from '../utils/fs';
 import { createWorkspaceDetector } from './workspace-detector';
 import { parseNpmAlias } from '../utils/version-spec';
 
@@ -109,14 +109,10 @@ export function createPackageManagerAdapter(
         } else if (options.packageManager === 'yarn') {
           const manifest = readPackageJsonCached(options.projectRoot);
           if ((registry && scopes.size > 0) || (atWorkspaceRoot && manifest?.workspaces)) {
-            const pinnedManager =
-              manifest?.packageManager ??
-              (workspace.workspaceRoot &&
-                readPackageJsonCached(workspace.workspaceRoot)?.packageManager);
-            const pinnedMajor = pinnedManager?.match(/^yarn@(\d+)(?:\.|$)/)?.[1];
-            const classic = pinnedMajor
-              ? pinnedMajor === '1'
-              : await isYarnClassic(invocation, options.projectRoot, env);
+            const major =
+              getPinnedYarnMajor(options.projectRoot) ??
+              (await getInstalledYarnMajor(options.projectRoot, env, invocation));
+            const classic = major === 1;
             if (classic && atWorkspaceRoot && manifest?.workspaces) rootFlag = '-W';
             if (registry && scopes.size > 0) {
               const problem = classic
@@ -245,22 +241,46 @@ function buildCommand(
   throw new Error(`Unsupported package manager: ${String(packageManager)}`);
 }
 
-function isYarnClassic(
-  invocation: PackageManagerInvocation,
-  cwd: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    execFile(
-      invocation.command,
-      [...invocation.argsPrefix, '--version'],
-      { cwd, env: environment, timeout: 5_000, windowsHide: true },
-      (error, stdout) => resolve(!error && stdout.trim().startsWith('1.')),
-    );
-  });
+export function getPinnedYarnMajor(projectRoot: string): number | undefined {
+  for (const directory of iterateParentDirs(projectRoot)) {
+    const manager = readPackageJsonCached(directory)?.packageManager;
+    if (typeof manager !== 'string' || !manager) continue;
+    const major = /^yarn@(\d+)(?:\.|$)/.exec(manager)?.[1];
+    return major === undefined ? undefined : Number(major);
+  }
+  return undefined;
 }
 
-function readYarnConfig(
+export async function getInstalledYarnMajor(
+  cwd: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  invocation?: PackageManagerInvocation,
+): Promise<number | undefined> {
+  try {
+    const command =
+      invocation ?? resolvePackageManagerInvocation('yarn', process.platform, environment);
+    const output = await readYarnOutput(
+      command,
+      cwd,
+      {
+        ...environment,
+        COREPACK_ENABLE_NETWORK: '0',
+        COREPACK_DEFAULT_TO_LATEST: '0',
+        COREPACK_ENABLE_AUTO_PIN: '0',
+        YARN_ENABLE_NETWORK: '0',
+        YARN_ENABLE_TELEMETRY: '0',
+      },
+      ['--version'],
+    );
+    const major = /^(\d+)\.\d+\.\d+(?:[-+][\w.+-]+)?$/.exec(output ?? '')?.[1];
+    return major === undefined ? undefined : Number(major);
+  } catch {
+    // The Yarn executable may be unavailable for read-only metadata queries.
+    return undefined;
+  }
+}
+
+function readYarnOutput(
   invocation: PackageManagerInvocation,
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -269,7 +289,7 @@ function readYarnConfig(
   return new Promise((resolve) => {
     execFile(
       invocation.command,
-      [...invocation.argsPrefix, 'config', ...args, '--json'],
+      [...invocation.argsPrefix, ...args],
       { cwd, env, timeout: 5_000, windowsHide: true },
       (error, stdout) => resolve(error ? undefined : stdout.trim()),
     );
@@ -298,7 +318,7 @@ async function checkClassicYarnRegistry(
 ): Promise<string | undefined> {
   const unverified = [...scopes].filter((scope) => !exactYarnScope(scope));
   if (unverified.length === 0) return undefined;
-  const output = await readYarnConfig(invocation, cwd, env, ['list']);
+  const output = await readYarnOutput(invocation, cwd, env, ['config', 'list', '--json']);
   try {
     // Classic prints the Yarn and npm dictionaries in that order. Requests
     // prefer the npm scoped entry, unlike `yarn config get`.
@@ -343,7 +363,7 @@ async function checkYarnRegistry(
   // configured in npmScopes takes precedence and cannot be overridden that way.
   for (const scope of scopes) {
     const key = 'npmScopes[' + JSON.stringify(scope.slice(1)) + '].npmRegistryServer';
-    const output = await readYarnConfig(invocation, cwd, env, ['get', key]);
+    const output = await readYarnOutput(invocation, cwd, env, ['config', 'get', key, '--json']);
     if (output === 'undefined' || output === 'null') continue;
     try {
       if (output !== undefined) {

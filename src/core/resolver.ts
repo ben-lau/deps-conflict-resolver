@@ -486,7 +486,7 @@ export class DepsConflictResolver {
     } catch {
       /* Retain the validated root. */
     }
-    const environment = createEnvironmentDetector(physicalRoot);
+    const environment = createEnvironmentDetector(physicalRoot, this.userOptions.offline);
     this.options = await this.metrics.measureAsync('environment', () =>
       this.resolveOptions(this.userOptions, physicalRoot, environment),
     );
@@ -510,18 +510,23 @@ export class DepsConflictResolver {
       : undefined;
 
     const preparation = this.preparation;
-    const prepare = async (analysis?: AnalysisSnapshot) => {
+    const prepare = async (
+      analysis?: AnalysisSnapshot,
+      initialEnvironment?: EnvironmentDetector,
+    ) => {
       // Keep the lock through installation and publication.
       await withProjectPreparation(
         preparation,
-        (markChanged) => this.prepareInitialSnapshot(markChanged, environment, analysis, watch),
+        (markChanged) =>
+          this.prepareInitialSnapshot(markChanged, initialEnvironment, analysis, watch),
         this.observer,
         this.options.autoInstall ? 'write' : 'read',
         this.trackLockWait,
       );
       await waitForProjectPreparation(preparation);
     };
-    await prepare(candidate);
+    // A user hook runs outside the lock and can change registry configuration.
+    await prepare(candidate, onAnalysisComplete ? undefined : environment);
     // A writer can introduce an alias that the observer cannot install under
     // the writer's lock. Give the initial preparation one chance to catch up.
     const replanned = this.initialReplanNeeded;
@@ -587,11 +592,22 @@ export class DepsConflictResolver {
 
   private async prepareInitialSnapshot(
     markChanged: () => void,
-    environment: EnvironmentDetector,
+    initialEnvironment: EnvironmentDetector | undefined,
     candidate?: AnalysisSnapshot,
     watch?: WatchCapture,
   ): Promise<void> {
     try {
+      const environment =
+        initialEnvironment ??
+        createEnvironmentDetector(this.options.projectRoot, this.options.offline);
+      if (
+        !initialEnvironment &&
+        this.options.packageManager === 'yarn' &&
+        !this.options.registryOverride
+      ) {
+        clearPackageJsonCache();
+        this.options.registry = await environment.getRegistryForPackageManager('yarn');
+      }
       const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
       this.setAnalysis(
         candidate &&

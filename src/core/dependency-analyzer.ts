@@ -878,7 +878,7 @@ export class DependencyAnalyzer {
         const importer = group[0]?.packagePath;
         if (!importer || group.length < 2) continue;
         const ranges = [...new Set(group.map(({ requiredRange }) => requiredRange))];
-        if (ranges.length > 1) sharedImporterRanges.set(importer, ranges);
+        sharedImporterRanges.set(importer, ranges);
       }
       this.peerAliasRequests.set(packageName, {
         all: requests,

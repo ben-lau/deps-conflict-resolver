@@ -16,7 +16,10 @@ export class EnvironmentDetector {
   private detectionResult: PackageManagerDetectionResult | null = null;
   private yarnSettings?: ReturnType<typeof loadYarnRegistrySettings>;
 
-  constructor(private readonly projectRoot: string) {}
+  constructor(
+    private readonly projectRoot: string,
+    private readonly offline = false,
+  ) {}
 
   /**
    * 获取指定包管理器的 registry
@@ -26,7 +29,7 @@ export class EnvironmentDetector {
   }
 
   getYarnRegistrySettings(): ReturnType<typeof loadYarnRegistrySettings> {
-    return (this.yarnSettings ??= loadYarnRegistrySettings(this.projectRoot));
+    return (this.yarnSettings ??= loadYarnRegistrySettings(this.projectRoot, this.offline));
   }
 
   /**
@@ -148,6 +151,9 @@ export class EnvironmentDetector {
 /**
  * 创建环境检测器实例
  */
-export function createEnvironmentDetector(projectRoot: string): EnvironmentDetector {
-  return new EnvironmentDetector(projectRoot);
+export function createEnvironmentDetector(
+  projectRoot: string,
+  offline = false,
+): EnvironmentDetector {
+  return new EnvironmentDetector(projectRoot, offline);
 }

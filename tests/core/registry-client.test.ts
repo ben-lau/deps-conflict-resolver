@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NpmRegistryClient } from '../../src/core/registry-client';
+import * as packageManager from '../../src/core/package-manager-adapter';
 import { DEFAULT_NPM_REGISTRY, DEFAULT_NPM_REGISTRY_TIMEOUT_MS } from '../../src/constants';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -347,41 +348,58 @@ describe('NpmRegistryClient', () => {
     },
   );
 
-  it('keeps Yarn Classic routing when a legacy project has a modern Yarn config file', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-classic-rc-'));
-    try {
-      vi.stubEnv('HOME', root);
-      for (const setting of [
-        'npm_config_userconfig',
-        'NPM_CONFIG_USERCONFIG',
-        'npm_config_globalconfig',
-        'NPM_CONFIG_GLOBALCONFIG',
-      ]) {
-        vi.stubEnv(setting, join(root, 'isolated.npmrc'));
+  it.each([
+    { pinned: undefined, installed: 1, source: 'classic' },
+    { pinned: undefined, installed: 4, source: 'modern' },
+    { pinned: undefined, installed: undefined, source: 'classic' },
+    { pinned: 'yarn@1.22.22', installed: 4, source: 'classic' },
+    { pinned: 'yarn@4.5.1', installed: 1, source: 'modern' },
+  ])(
+    'selects $source routing for a Classic lockfile (pin: $pinned, installed: $installed)',
+    async ({ pinned, installed, source }) => {
+      const root = mkdtempSync(join(tmpdir(), 'deps-yarn-classic-rc-'));
+      try {
+        vi.stubEnv('HOME', root);
+        const probe = vi
+          .spyOn(packageManager, 'getInstalledYarnMajor')
+          .mockResolvedValue(installed);
+        for (const setting of [
+          'npm_config_userconfig',
+          'NPM_CONFIG_USERCONFIG',
+          'npm_config_globalconfig',
+          'NPM_CONFIG_GLOBALCONFIG',
+        ]) {
+          vi.stubEnv(setting, join(root, 'isolated.npmrc'));
+        }
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ packageManager: pinned }));
+        writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+        writeFileSync(
+          join(root, '.yarnrc.yml'),
+          'npmScopes:\n  team:\n    npmRegistryServer: https://modern.test\n    npmAuthToken: modern-token\n',
+        );
+        writeFileSync(
+          join(root, '.npmrc'),
+          '@team:registry=https://classic.test\n//classic.test/:_authToken=classic-token\n',
+        );
+        mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
+        const yarn = new NpmRegistryClient(undefined, {
+          projectRoot: root,
+          packageManager: 'yarn',
+        });
+        await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+        expect(mockFetch).toHaveBeenCalledWith(
+          `https://${source}.test/@team%2Fruntime`,
+          expect.objectContaining({
+            headers: expect.objectContaining({ Authorization: `Bearer ${source}-token` }),
+            redirect: 'error',
+          }),
+        );
+        expect(probe).toHaveBeenCalledTimes(pinned ? 0 : 1);
+      } finally {
+        rmSync(root, { force: true, recursive: true });
       }
-      writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@1.22.22"}');
-      writeFileSync(
-        join(root, '.yarnrc.yml'),
-        'npmScopes:\n  team:\n    npmRegistryServer: https://modern.test',
-      );
-      writeFileSync(
-        join(root, '.npmrc'),
-        '@team:registry=https://classic.test\n//classic.test/:_authToken=classic-token\n',
-      );
-      mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
-      const yarn = new NpmRegistryClient(undefined, { projectRoot: root, packageManager: 'yarn' });
-      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://classic.test/@team%2Fruntime',
-        expect.objectContaining({
-          headers: expect.objectContaining({ Authorization: 'Bearer classic-token' }),
-          redirect: 'error',
-        }),
-      );
-    } finally {
-      rmSync(root, { force: true, recursive: true });
-    }
-  });
+    },
+  );
 
   it('rejects a missing Yarn scope credential without querying another registry', async () => {
     const root = mkdtempSync(join(tmpdir(), 'deps-yarn-missing-token-'));
