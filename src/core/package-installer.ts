@@ -69,7 +69,7 @@ export class PackageInstaller {
     };
 
     if (mappings.length === 0) {
-      logger.info('No aliases to install');
+      logger.debug('No aliases to install');
       return result;
     }
 
@@ -139,7 +139,7 @@ export class PackageInstaller {
 
     if (toInstall.length === 0) {
       if (result.success) {
-        logger.info('All aliases already installed with correct versions');
+        logger.debug('All aliases already installed with correct versions');
       }
       return result;
     }

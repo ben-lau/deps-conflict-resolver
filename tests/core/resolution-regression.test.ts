@@ -1215,12 +1215,23 @@ describe('diagnostics and deterministic offline operation', () => {
     ).toHaveLength(1);
   });
 
-  it('keeps missing-peer warnings visible when debug logging is enabled', async () => {
+  it('logs the same undeclared peer warning summary with debug evidence enabled', async () => {
     const root = project({ dependencies: { legacy: '1.0.0' } });
     pkg(root, 'legacy', { peerDependencies: { absent: '^1.0.0' } });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
     await createResolver({ ...baseOptions(root), offline: true, debug: true });
-    expect(warn).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('absent@^1.0.0'));
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.stringContaining('1 unresolved condition (PEER_NOT_DECLARED)'),
+    );
+    expect(debug).toHaveBeenCalledWith(expect.any(String), 'Unresolved dependency diagnostics:', [
+      expect.objectContaining({
+        peerRequests: [
+          expect.objectContaining({ expectedName: 'absent', requiredRange: '^1.0.0' }),
+        ],
+      }),
+    ]);
   });
 });
 

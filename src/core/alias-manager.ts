@@ -89,7 +89,7 @@ export class AliasManager {
     this.scopes = new ScopeMatcher(this.aliasMappings, this.options, (path) =>
       describeScope(path, this.pathCandidates(path).paths, this.fileSystemCache),
     );
-    logger.info('Initialized ' + this.aliasMappings.length + ' alias mappings');
+    logger.debug('Initialized ' + this.aliasMappings.length + ' alias mappings');
   }
 
   clear(): void {

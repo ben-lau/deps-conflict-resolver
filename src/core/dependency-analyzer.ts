@@ -288,7 +288,7 @@ export class DependencyAnalyzer {
     metrics?: PreparationMetrics;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
   }): Promise<AnalysisResult> {
-    logger.info('Starting dependency analysis...');
+    logger.debug('Starting dependency analysis...');
     this.watchFiles.clear();
     this.watchFiles.add(join(this.options.projectRoot, 'package.json'));
 
@@ -338,11 +338,7 @@ export class DependencyAnalyzer {
       const peerDepsMap = this.collectFirstLevelPeerDependencies();
 
       // 3. 分析冲突（只检测与主工程已声明依赖的版本冲突），同时记录缺失的 peer 依赖
-      const missingFirstLevelPeers: Array<{
-        packageName: string;
-        requiredRange: string;
-        requestedBy: string;
-      }> = [];
+      const missingFirstLevelPeers: AnalysisResult['missingFirstLevelPeers'] = [];
       const peerConflicts = this.analyzePeerConflicts(peerDepsMap, missingFirstLevelPeers);
 
       // 4. 生成别名映射（只为需要安装别名的冲突生成）
@@ -368,9 +364,9 @@ export class DependencyAnalyzer {
       );
 
       const conflictsNeedingAlias = peerConflicts.filter((c) => c.needsAlias).length;
-      logger.info(
+      logger.debug(
         `Analysis complete. Found ${conflictsNeedingAlias} first-level peer conflicts needing alias, ` +
-          `${missingFirstLevelPeers.length} missing peers (not auto-installing). ` +
+          `${missingFirstLevelPeers.length} undeclared peer requests. ` +
           `Analyzed ${this.analyzedDependencies.size} packages, visited ${this.dependencyGraph.nodes.size} packages total.`,
       );
 
@@ -573,11 +569,7 @@ export class DependencyAnalyzer {
    */
   private analyzePeerConflicts(
     peerDepsMap: Map<string, EntryPeerRequest[]>,
-    missingFirstLevelPeers?: Array<{
-      packageName: string;
-      requiredRange: string;
-      requestedBy: string;
-    }>,
+    missingFirstLevelPeers?: AnalysisResult['missingFirstLevelPeers'],
   ): PeerConflict[] {
     const conflicts: PeerConflict[] = [];
 
@@ -593,12 +585,12 @@ export class DependencyAnalyzer {
       const isInstalled = mainVersion !== null;
 
       let conflictingRanges: DependencyPath[] = [];
-      const undeclaredRequests: DependencyPath[] = [];
+      const undeclaredRequests: NonNullable<ResolverDiagnostic['peerRequests']> = [];
       const rangesByImporter = new Map<string, Set<string>>();
 
       for (const entry of entries) {
         const { request } = entry;
-        const { range: resolvedRange } = resolveDependencyRequirement(
+        const { name: expectedName, range: resolvedRange } = resolveDependencyRequirement(
           packageName,
           request.requiredRange,
           this.workspaceDetector,
@@ -627,7 +619,38 @@ export class DependencyAnalyzer {
         if (!isDeclared && this.isSatisfiedByOwningWorkspace(packageName, entry, resolvedRange))
           continue;
         conflictingRanges.push({ ...request, requiredRange: resolvedRange });
-        if (!isDeclared) undeclaredRequests.push(request);
+        if (!isDeclared) {
+          const { packagePath: importerPath } = request;
+          const requester = request.path.join('>');
+          const importer = importerPath && this.dependencyGraph?.nodes.get(importerPath);
+          const provider = importer && this.findGraphChildNode(importer, packageName);
+          const installedProvider = provider
+            ? {
+                path: provider.packagePath,
+                name: provider.manifest.name,
+                version: provider.manifest.version,
+                ...(provider.manifest.name &&
+                  isValidVersion(provider.version) &&
+                  isValidRange(resolvedRange) && {
+                    compatible: matchesProvider(provider.manifest, expectedName, resolvedRange),
+                  }),
+              }
+            : undefined;
+          undeclaredRequests.push({
+            requestedBy: requester,
+            importerPath,
+            expectedName,
+            requiredRange: resolvedRange,
+            ...(installedProvider && { installedProvider }),
+          });
+          if (requester) {
+            missingFirstLevelPeers?.push({
+              packageName,
+              requiredRange: request.requiredRange,
+              requestedBy: requester,
+            });
+          }
+        }
       }
       if (mainVersion && conflictingRanges.length > 0) {
         conflictingRanges = this.excludeClosedPeerContexts(
@@ -637,25 +660,15 @@ export class DependencyAnalyzer {
         );
       }
 
-      if (!isDeclared && undeclaredRequests.length > 0) {
+      if (undeclaredRequests.length > 0) {
         this.diagnostics.push({
           code: 'PEER_NOT_DECLARED',
           severity: 'error',
           packageName,
-          requestedBy: undeclaredRequests.map((request) => request.path.join('>')),
+          requestedBy: undeclaredRequests.map((request) => request.requestedBy),
+          peerRequests: undeclaredRequests,
           message: packageName + ' is not declared by the host',
         });
-        if (missingFirstLevelPeers) {
-          for (const request of undeclaredRequests) {
-            const requestedByPath = request.path.join('>');
-            if (!requestedByPath) continue;
-            missingFirstLevelPeers.push({
-              packageName,
-              requiredRange: request.requiredRange,
-              requestedBy: requestedByPath,
-            });
-          }
-        }
       } else if (isDeclared && !isInstalled) {
         this.diagnostics.push({
           code: 'PEER_NOT_INSTALLED',
@@ -666,13 +679,13 @@ export class DependencyAnalyzer {
         });
       }
 
-      // hasConflict: 纯版本兼容性判断——存在不满足的 peer 范围即为 true
+      // hasConflict 也涵盖因宿主未声明或未安装而未满足的范围。
       const hasConflict = conflictingRanges.length > 0;
-      // needsAlias: 可操作条件——冲突 + 主工程已声明且已安装该包
+      // 宿主已声明且安装该 peer 时，才为冲突选择另一个版本。
       const needsAlias = hasConflict && isDeclared && isInstalled;
 
       if (needsAlias) {
-        logger.info(
+        logger.debug(
           `Peer conflict: ${packageName}@${mainVersion} - ${conflictingRanges.length} incompatible ranges`,
         );
       }
@@ -1195,35 +1208,35 @@ export class DependencyAnalyzer {
     usedAliasNames: Set<string>,
     versionsByPackage: Map<string, string[]>,
   ): Promise<PlannedAlias[]> {
-    logger.info(`Creating alias for "${packageName}"`);
+    logger.debug(`Creating alias for "${packageName}"`);
 
-    // 输出 workspace 检测结果（使用 info 级别以便用户看到）
+    // 输出 workspace 检测结果
     const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
     if (workspaceRoot) {
-      logger.info(`  Workspace root detected: ${workspaceRoot}`);
+      logger.debug(`  Workspace root detected: ${workspaceRoot}`);
       const wsAliases = this.findWorkspaceAliasesForPackage(packageName);
       if (wsAliases.length > 0) {
-        logger.info(`  Found ${wsAliases.length} workspace alias(es) for ${packageName}:`);
+        logger.debug(`  Found ${wsAliases.length} workspace alias(es) for ${packageName}:`);
         for (const a of wsAliases) {
-          logger.info(
+          logger.debug(
             `    - ${a.aliasName}: npm:${packageName}@${a.versionSpec} (defined in: ${a.definedIn})`,
           );
         }
       } else {
-        logger.info(
+        logger.debug(
           `  No workspace aliases found for ${packageName} (expected npm:${packageName}@version format in root package.json)`,
         );
       }
     } else {
-      logger.info(`  Not in a monorepo workspace`);
+      logger.debug(`  Not in a monorepo workspace`);
     }
 
     // 输出当前项目已有的本地别名
     const localAliases = this.existingAliasesMap.get(packageName);
     if (localAliases && localAliases.length > 0) {
-      logger.info(`  Found ${localAliases.length} local alias(es) for ${packageName}:`);
+      logger.debug(`  Found ${localAliases.length} local alias(es) for ${packageName}:`);
       for (const name of localAliases) {
-        logger.info(`    - ${name}: ${this.declaredDeps[name]}`);
+        logger.debug(`    - ${name}: ${this.declaredDeps[name]}`);
       }
     }
 
@@ -1317,7 +1330,7 @@ export class DependencyAnalyzer {
     const plannedGroups: AliasGroup[] = [];
 
     for (const [alias, requests] of reusedAliasGroups) {
-      logger.info(`    Reusing ${alias.scope} alias: ${alias.name}@${alias.version}`);
+      logger.debug(`    Reusing ${alias.scope} alias: ${alias.name}@${alias.version}`);
       plannedGroups.push({
         aliasName: alias.name,
         version: alias.version,
@@ -1407,7 +1420,7 @@ export class DependencyAnalyzer {
         message: 'No available version satisfies ' + packageName + '@' + ranges.join(' and '),
       });
     }
-    logger.info(`Creating alias for "${packageName}": ${rangeGroups.length} version groups`);
+    logger.debug(`Creating alias for "${packageName}": ${rangeGroups.length} version groups`);
 
     // 为每组规划别名映射，待所有版本确定后再统一构建作用域（以便跨版本别名剪枝）
     for (let i = 0; i < rangeGroups.length; i++) {
@@ -1542,7 +1555,7 @@ export class DependencyAnalyzer {
     );
 
     if (existingAlias) {
-      logger.info(
+      logger.debug(
         `    Reusing ${existingAlias.scope} alias: ${existingAlias.name}@${existingAlias.version}`,
       );
 
@@ -1595,7 +1608,7 @@ export class DependencyAnalyzer {
     const aliasName = this.generateUniqueAliasName(packageName, bestVersion, combinedExisting);
     const installSpec = createAliasInstallSpec(aliasName, packageName, bestVersion);
 
-    logger.info(`    New alias: ${aliasName}@${bestVersion}`);
+    logger.debug(`    New alias: ${aliasName}@${bestVersion}`);
 
     return {
       aliasName,

@@ -742,8 +742,35 @@ describe('Vite final configuration', () => {
       },
       'serve',
     );
-    expect(messages).toHaveBeenCalledWith(expect.stringContaining('Starting dependency analysis'));
+    expect(messages).toHaveBeenCalledWith(
+      expect.stringContaining('Configured 1 alias redirections'),
+    );
     expect(messages).toHaveBeenCalledWith(expect.stringContaining('beforeResolveCacheKey'));
+  });
+
+  it('reports undeclared peers once through the host logger when no aliases are active', async () => {
+    const root = fixture('2.7.16');
+    writeModule(
+      root,
+      'legacy',
+      { name: 'legacy', version: '1.0.0', peerDependencies: { first: '^1', second: '^2' } },
+      'export {};',
+    );
+    const hostLogger = createLogger('silent');
+    const warn = vi.spyOn(hostLogger, 'warn');
+    await resolveConfig(
+      {
+        root,
+        configFile: false,
+        logLevel: 'warn',
+        customLogger: hostLogger,
+        plugins: [plugin({ dependencies: ['legacy'], offline: true })],
+      },
+      'serve',
+    );
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('2 unresolved conditions (PEER_NOT_DECLARED)'),
+    );
   });
 
   it.each(['silent', 'warn'] as const)(

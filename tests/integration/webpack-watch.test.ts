@@ -17,6 +17,7 @@ import { AsyncResource } from 'node:async_hooks';
 import { expect, it, vi } from 'vitest';
 import webpack from 'webpack';
 import { DepsConflictResolverWebpackPlugin } from '../../src/plugins/webpack';
+import { DependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { getProjectPreparation, withProjectPreparation } from '../../src/core/project-preparation';
 import { clearPackageJsonCache } from '../../src/utils/fs';
 
@@ -28,11 +29,10 @@ function json(directory: string, value: object): void {
 }
 
 function observeAnalyses() {
-  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const analyze = vi.spyOn(DependencyAnalyzer.prototype, 'analyze');
   return {
-    count: () =>
-      log.mock.calls.filter(([, message]) => message === 'Starting dependency analysis...').length,
-    restore: () => log.mockRestore(),
+    count: () => analyze.mock.calls.length,
+    restore: () => analyze.mockRestore(),
   };
 }
 
