@@ -299,13 +299,17 @@ export class DependencyAnalyzer {
     clearCache?: boolean;
     includeNameProjection?: boolean;
     metrics?: PreparationMetrics;
+    warnedPeerOverrideSelectors?: Set<string>;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
   }): Promise<PlannedAnalysisResult> {
     logger.debug('Starting dependency analysis...');
     this.watchFiles.clear();
     this.watchFiles.add(join(this.options.projectRoot, 'package.json'));
 
+    const warnedSelectors = options?.warnedPeerOverrideSelectors;
     for (const invalidKey of findInvalidPeerOverrideKeys(this.options.peerOverrides)) {
+      if (warnedSelectors?.has(invalidKey)) continue;
+      warnedSelectors?.add(invalidKey);
       logger.warn(
         `Ignoring invalid peerOverrides selector "${invalidKey}": expected "<packageName>" or "<packageName>@<validSemverRange>"`,
       );

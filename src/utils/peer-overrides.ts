@@ -1,6 +1,6 @@
 import semver from 'semver';
 import type { PackageJson } from '../types/index';
-import { isValidVersion } from './semver';
+import { isValidRange, isValidVersion } from './semver';
 
 export interface ParsedPeerOverrideKey {
   packageName: string;
@@ -40,11 +40,7 @@ export function parsePeerOverrideKey(key: string): ParsedPeerOverrideKey | null 
   const versionRange = trimmed.slice(atIndex + 1).trim();
   if (!packageName || !versionRange) return null;
 
-  try {
-    if (semver.validRange(versionRange) === null) return null;
-  } catch {
-    return null;
-  }
+  if (!isValidRange(versionRange)) return null;
 
   return {
     packageName,
