@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.2...v1.6.3) (2027-02-11)
+
+
+### Bug Fixes
+
+* **core:** preserve custom redirect origins ([c30b5dc](https://github.com/ben-lau/deps-conflict-resolver/commit/c30b5dc60dda725edaf5ccd1f550ea09bc10d875))
+* **core:** reconsider conflicting peer providers ([5b22933](https://github.com/ben-lau/deps-conflict-resolver/commit/5b22933daed3c5997d64e4626ebf7854f243c2f7))
+
 ## [1.6.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.1...v1.6.2) (2027-02-09)
 
 
