@@ -143,6 +143,8 @@ If you used the preview, replace `preparedPlan: true` in your build configuratio
 
 `doctor --timings`, `prepare --timings`, and the core `getTimings()` report phase durations and filesystem probes during analysis. Durations can overlap. Vite `debug: true` reports optimizer elapsed time, plugin resolve callbacks, redirects, and the rule fingerprint for each run.
 
+`counts.realpaths` counts full `realpathSync` attempts in `canonicalPath`. Cache hits and directory shortcuts are excluded. Even at zero, the resolver may still call `lstat`, `readlink`, and `stat`.
+
 When the host omits a required peer, strict mode checks whether the consumer's installation provides it. A compatible provider can come from the consumer's own `node_modules`, from the instance's `node_modules` in pnpm's default isolated layout, or from an owning workspace that declares and resolves the same package instance. A provider visible solely through hoisting still needs a declaration, including providers found in pnpm's shared `.pnpm/node_modules` directory.
 
 `PEER_NOT_DECLARED` reports a missing host declaration when ownership or compatibility cannot be verified. For each consumer, `doctor` shows its physical directory, required range, and the provider observed in the installed tree. The JSON report exposes this evidence in `peerRequests`, including compatibility when it can be determined.

@@ -14,9 +14,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DependencyInputs } from '../../src/utils/dependency-inputs';
 import {
+  canonicalPath,
   clearPackageJsonCache,
   createFileSystemCache,
+  findMatchingPackagePaths,
   findPackagePath,
+  getCachedRealPath,
   withFileSystemCache,
   type PackageLookupTrace,
 } from '../../src/utils/fs';
@@ -261,3 +264,138 @@ it.runIf(process.platform !== 'win32')(
     expect(findPackagePath('provider', app)).toBe(nearer);
   },
 );
+
+it.runIf(process.platform !== 'win32')(
+  'keeps realpathSync semantics when a link target climbs after a segment',
+  () => {
+    const directory = root();
+    const modules = join(directory, 'node_modules');
+    const lexical = join(modules, 'pkg');
+    const physical = join(modules, 'store/pkg');
+    pkg(lexical, { name: 'pkg' });
+    pkg(physical, { name: 'pkg' });
+    const other = join(modules, 'other');
+    pkg(other, { name: 'other' });
+    symlinkSync('../other', join(lexical, 'sub'), 'dir');
+    mkdirSync(join(physical, 'sub'));
+    mkdirSync(join(modules, 'store/inside'), { recursive: true });
+    symlinkSync('store/inside', join(modules, 'jump'), 'dir');
+    const linked = join(modules, 'linked');
+    symlinkSync('jump/../pkg', linked, 'dir');
+
+    // Node and the kernel follow different parents here. A cached parent
+    // must not be combined with the kernel's view of the child.
+    expect(canonicalPath(linked)).toBe(realpathSync(linked));
+    const child = join(linked, 'sub');
+    expect(realpathSync(child)).toBe(other);
+    expect(canonicalPath(child)).toBe(realpathSync(child));
+  },
+);
+
+it('invalidates direct and speculative lookups when an unchanged link leads to a new package', () => {
+  const app = root();
+  const modules = join(app, 'node_modules');
+  const target = join(app, 'store/pkg');
+  const other = join(app, 'other');
+  pkg(app, { name: 'app' });
+  pkg(target, { name: 'pkg' });
+  pkg(other, { name: 'pkg' });
+  mkdirSync(modules);
+  symlinkSync(
+    process.platform === 'win32' ? target : '../store/pkg',
+    join(modules, 'pkg'),
+    'junction',
+  );
+
+  const direct = new DependencyInputs();
+  const speculative = new DependencyInputs();
+  const matches = () => findMatchingPackagePaths(['pkg'], app, (_, path) => path === other);
+  expect(direct.record(() => findPackagePath('pkg', app))).toBe(target);
+  expect(speculative.record(matches).size).toBe(0);
+  expect(direct.matches()).toBe(true);
+  expect(speculative.matches()).toBe(true);
+
+  rmSync(target, { recursive: true });
+  symlinkSync(other, target, 'junction');
+  expect(direct.matches()).toBe(false);
+  expect(speculative.matches()).toBe(false);
+  expect(matches().get('pkg')).toBe(other);
+});
+
+it.runIf(process.platform !== 'win32')(
+  'resolves a link with leading parent segments without a full realpath',
+  () => {
+    const directory = root();
+    const target = join(directory, 'store/pkg');
+    pkg(target, { name: 'pkg' });
+    const holder = join(directory, 'a/b');
+    mkdirSync(holder, { recursive: true });
+    const link = join(holder, 'link');
+    symlinkSync('../../store/pkg', link, 'junction');
+
+    const metrics = new PreparationMetrics();
+    const cache = createFileSystemCache(metrics);
+    withFileSystemCache(cache, () => {
+      canonicalPath(holder, cache);
+      const before = metrics.counts.realpaths;
+      expect(canonicalPath(link, cache)).toBe(target);
+      expect(metrics.counts.realpaths).toBe(before);
+    });
+  },
+);
+
+it('invalidates inputs when a path swaps between a link and a directory', () => {
+  const directory = root();
+  const target = join(directory, 'store/pkg');
+  pkg(target, { name: 'pkg' });
+  const modules = join(directory, 'node_modules');
+  const slot = join(modules, 'slot');
+  mkdirSync(modules, { recursive: true });
+  symlinkSync(target, slot, 'junction');
+
+  const linkedInputs = new DependencyInputs();
+  const linkedCache = createFileSystemCache();
+  withFileSystemCache(linkedCache, () =>
+    linkedInputs.record(() => canonicalPath(slot, linkedCache)),
+  );
+  expect(linkedInputs.matches()).toBe(true);
+
+  unlinkSync(slot);
+  mkdirSync(slot);
+  writeFileSync(join(slot, 'package.json'), '{}');
+  expect(linkedInputs.matches()).toBe(false);
+
+  const directoryInputs = new DependencyInputs();
+  const directoryCache = createFileSystemCache();
+  withFileSystemCache(directoryCache, () =>
+    directoryInputs.record(() => canonicalPath(slot, directoryCache)),
+  );
+  expect(directoryInputs.matches()).toBe(true);
+
+  rmSync(slot, { recursive: true, force: true });
+  symlinkSync(target, slot, 'junction');
+  expect(directoryInputs.matches()).toBe(false);
+});
+
+it('does not trust a dangling link or reuse its parent checks after clearing the cache', () => {
+  const app = root();
+  const slot = join(app, 'slot');
+  const target = join(app, 'store/pkg');
+  const other = join(app, 'other');
+  const cache = createFileSystemCache();
+  mkdirSync(join(app, 'store'));
+  symlinkSync(target, slot, 'junction');
+  expect(canonicalPath(slot, cache)).toBe(slot);
+  expect(getCachedRealPath(slot, cache)).toBeUndefined();
+
+  pkg(target, { name: 'pkg' });
+  clearPackageJsonCache(cache);
+  expect(canonicalPath(slot, cache)).toBe(target);
+
+  pkg(join(other, 'pkg'), { name: 'pkg' });
+  rmSync(join(app, 'store'), { recursive: true });
+  symlinkSync(other, join(app, 'store'), 'junction');
+  clearPackageJsonCache(cache);
+  expect(canonicalPath(slot, cache)).toBe(realpathSync(slot));
+  expect(getCachedRealPath(slot, cache)).toBe(join(other, 'pkg'));
+});

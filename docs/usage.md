@@ -143,6 +143,8 @@ pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
 
 `doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告阶段耗时及分析过程中的文件探针次数。分析、依赖图和 Registry 阶段可能重叠。Vite 的 `debug: true` 逐轮报告优化器耗时、插件解析回调次数、重定向次数和规则指纹。
 
+`counts.realpaths` 只统计 `canonicalPath` 调用完整 `realpathSync` 的次数。缓存命中和目录快速校验不计入。即使为零，仍可能执行 `lstat`、`readlink` 和 `stat`。
+
 宿主未声明必需 peer 时，严格模式会检查它是否已由消费方的安装上下文提供。已验证的私有槽位包括消费方自己的 `node_modules` 和 pnpm 默认隔离布局中的实例 `node_modules`。工作区所有者显式声明且解析到同一个兼容实例也可以满足请求。仅通过宿主或祖先目录提升而可见的提供者仍需要声明，包括 pnpm 的 `.pnpm/node_modules` 提升目录。
 
 缺少声明且无法确认归属或兼容性时会报告 `PEER_NOT_DECLARED`。`doctor` 会列出消费方的实际目录、要求的范围和从安装树观察到的 provider。JSON 中可以从 `peerRequests` 读取这些证据，包括可判定时的版本兼容状态。

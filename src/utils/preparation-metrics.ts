@@ -15,6 +15,7 @@ export interface PreparationTimings {
     packageManagerRuns: number;
     manifestReads: number;
     lookupProbes: number;
+    /** Full realpathSync attempts in canonicalPath, excluding cache hits and directory shortcuts. */
     realpaths: number;
   };
 }

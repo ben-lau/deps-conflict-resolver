@@ -242,7 +242,12 @@ function realPath(path: string): string {
   return realpathSync(path);
 }
 
-export function observedRealpath(path: string): string {
+export function observedRealpath(path: string, verifiedPath?: string): string {
+  // Replay the full path identity, including any intermediate link changes.
+  if (verifiedPath !== undefined) {
+    currentDependencyInputs()?.add(realPath, path, verifiedPath);
+    return verifiedPath;
+  }
   return observe(path, realPath);
 }
 

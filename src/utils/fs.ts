@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { PackageJson } from '../types/index';
+import { directDirectoryPath } from './dependency-input-paths';
 import { LruCache } from './lru-cache';
 import { requestPackageName } from './module-request';
 import type { PreparationMetrics } from './preparation-metrics';
@@ -53,6 +54,8 @@ export function createFileSystemCache(metrics?: PreparationMetrics) {
     packagePathCache: new LruCache<string, string | null>({ maxEntries: 20_000 }),
     lookupDirectories: new LruCache<string, boolean>({ maxEntries: 5000 }),
     lookupManifests: new LruCache<string, boolean>({ maxEntries: 20_000 }),
+    // Same budget as lookupDirectories. Eviction only repeats ancestor checks.
+    physicalDirectories: new LruCache<string, boolean>({ maxEntries: 5000 }),
     canonicalPathCache: new LruCache<string, { path: string; real: boolean }>({
       maxEntries: 20_000,
     }),
@@ -104,7 +107,7 @@ export function clearPackageJsonCache(cache = getCaches()): void {
 }
 
 /**
- * 读取已缓存的真实物理路径（仅返回由 realpathSync 确认过的路径）
+ * 读取已缓存的真实物理路径（仅返回已验证的路径）
  */
 export function getCachedRealPath(targetPath: string, cache?: FileSystemCache): string | undefined {
   const cached = getCaches(cache).canonicalPathCache.get(targetPath);
@@ -115,7 +118,7 @@ export function getCachedRealPath(targetPath: string, cache?: FileSystemCache): 
  * 解析目标路径的规范化物理路径（带代际缓存，失败时回退到 resolve）
  */
 export function canonicalPath(targetPath: string, cache?: FileSystemCache): string {
-  const { canonicalPathCache, metrics } = getCaches(cache);
+  const { canonicalPathCache, physicalDirectories, metrics } = getCaches(cache);
   const cached = canonicalPathCache.get(targetPath);
   if (cached !== undefined) {
     return cached.path;
@@ -124,8 +127,9 @@ export function canonicalPath(targetPath: string, cache?: FileSystemCache): stri
   let resolved: string;
   let real = true;
   try {
-    if (metrics) metrics.counts.realpaths++;
-    resolved = observedRealpath(targetPath);
+    const direct = directDirectoryPath(targetPath, physicalDirectories);
+    if (direct === undefined && metrics) metrics.counts.realpaths++;
+    resolved = observedRealpath(targetPath, direct);
   } catch {
     resolved = resolve(targetPath);
     real = false;
