@@ -13,7 +13,12 @@ import {
 } from '../../utils/dependency-inputs';
 import { createLogger, LogLevel, withLogLevel } from '../../utils/logger';
 import { createFilter, mergeConfig, normalizePath, version as viteVersion } from 'vite';
-import { aliasRequestFilter, createOptimizerOptions, type SsrExternalPolicy } from './optimizer';
+import {
+  aliasRequestFilter,
+  createOptimizerOptions,
+  peerProviderSource,
+  type SsrExternalPolicy,
+} from './optimizer';
 import { createSsrExternalPolicy } from './ssr-external';
 import { InstalledProviderWatch } from './installed-provider-watch';
 import { escapeRegex } from '../../utils/regex';
@@ -790,7 +795,8 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             // The CommonJS plugin can return a proxy for an already resolved file.
             const commonjs = result?.meta?.commonjs as { resolved?: { id?: unknown } } | undefined;
             const file = commonjs?.resolved?.id;
-            verify(typeof file === 'string' ? file : result?.id, Boolean(result?.external));
+            const id = typeof file === 'string' ? file : result?.id;
+            verify(peerProviderSource(id, this.environment), Boolean(result?.external));
           }
           if (!result && resolved) throw new Error('Cannot resolve active alias: ' + resolved);
           return result;

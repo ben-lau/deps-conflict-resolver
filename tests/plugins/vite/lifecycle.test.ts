@@ -19,7 +19,15 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { build, createBuilder, createLogger, optimizeDeps, resolveConfig, type Plugin } from 'vite';
+import {
+  build,
+  createBuilder,
+  createLogger,
+  createServer,
+  optimizeDeps,
+  resolveConfig,
+  type Plugin,
+} from 'vite';
 import plugin from '../../../src/plugins/vite';
 import { InstalledProviderWatch } from '../../../src/plugins/vite/installed-provider-watch';
 import * as packageManager from '../../../src/core/package-manager-adapter';
@@ -715,6 +723,51 @@ describe('Vite final configuration', () => {
     );
     expect(optimized.version).toBe('from-importer');
   });
+  it.each(['legacy > addon', 'addon'])(
+    'validates the actual source of a pre-bundled private peer: %s',
+    async (include) => {
+      const root = fixture('2.7.16');
+      const context = join(root, 'node_modules/.pnpm/legacy@1.0.0_addon@1.0.0');
+      const legacy = writeModule(
+        context,
+        'legacy',
+        { name: 'legacy', version: '1.0.0', peerDependencies: { addon: '^1' } },
+        'import addon from "addon"; export const value = addon.value;',
+      );
+      const addon: PackageJson = { name: 'addon', version: '1.0.0', type: 'commonjs' };
+      writeModule(context, 'addon', addon, 'exports.value = "private peer";');
+      writeModule(root, 'addon', addon, 'exports.value = "hoisted peer";');
+      const slot = join(root, 'node_modules/legacy');
+      rmSync(slot, { recursive: true });
+      symlinkSync(legacy, slot, 'junction');
+
+      const server = await createServer({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        server: { middlewareMode: true, hmr: false, watch: null },
+        optimizeDeps: { include: [include], exclude: ['legacy'], noDiscovery: true },
+        plugins: [plugin({ dependencies: ['legacy'], offline: true, strict: true })],
+      });
+      try {
+        const compiled = server.transformRequest('/node_modules/legacy/index.js');
+        if (include === 'addon') {
+          await expect(compiled).rejects.toThrow(/PEER_PROVIDER_MISMATCH.*addon/s);
+        } else {
+          const transformed = await compiled;
+          const optimizedUrl = transformed?.code.match(
+            /["']([^"']*\/\.vite\/deps\/[^"']+)["']/,
+          )?.[1];
+          expect(optimizedUrl).toBeDefined();
+          const optimized = await server.transformRequest(optimizedUrl!);
+          expect(optimized?.code).toContain('private peer');
+        }
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
   it('honors the host log level during preparation and pre-bundling', async () => {
     const root = fixture('2.7.16');
     const logs = (['log', 'info', 'warn', 'debug'] as const).map((method) =>
