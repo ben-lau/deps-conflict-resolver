@@ -201,6 +201,7 @@ function measureResolutions(resolver, files, requests) {
       const analyzer = new DependencyAnalyzer(options, { name: 'benchmark' });
       const rangeRequests = Array.from({ length: count }, (_, i) => ({
         path: ['consumer-' + i],
+        packagePath: path.join(app, 'node_modules', 'consumer-' + i),
         requiredRange: '^2.0.0',
       }));
       let comparisons = 0;

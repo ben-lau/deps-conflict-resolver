@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import type { AliasMapping, PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
+import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
+import type { PlannedAliasMapping } from './planning-types';
 import {
   getInstalledDependencyRequirements,
   type InstalledDependencyGraph,
@@ -50,7 +51,7 @@ function matchesPackageName(node: InstalledPackageNode, names: readonly string[]
  */
 export function validateSharedPeerContexts(
   graph: InstalledDependencyGraph,
-  mappings: AliasMapping[],
+  mappings: readonly PlannedAliasMapping[],
   options: ResolvedOptions,
   diagnostics: ResolverDiagnostic[],
   watchFiles?: Set<string>,
@@ -174,7 +175,7 @@ function findHostConsumers(
 
 function validateHostConsumers(
   validation: PeerValidation,
-  mappings: readonly AliasMapping[],
+  mappings: readonly PlannedAliasMapping[],
   host: string,
   consumers: Array<{ node: InstalledPackageNode; request: string }>,
 ): void {
@@ -215,7 +216,7 @@ function validateHostConsumers(
 
 function validateDescendantProviders(
   validation: PeerValidation,
-  installedMappings: readonly AliasMapping[],
+  installedMappings: readonly PlannedAliasMapping[],
   inheritedMismatchesByAlias: ReadonlyMap<string, readonly string[]> | undefined,
 ): void {
   const { graph, options, diagnostics, detector, aliases, getMatcher } = validation;
@@ -329,7 +330,7 @@ function validateSharedContexts(
   validation: PeerValidation,
   peer: string,
   candidateRoots: ConfiguredPeerRequest[],
-  installedMappings: readonly AliasMapping[],
+  installedMappings: readonly PlannedAliasMapping[],
 ): void {
   const { graph, options, diagnostics, detector, aliases, aliasPaths, originals, readManifest } =
     validation;
@@ -341,10 +342,11 @@ function validateSharedContexts(
   // candidate root is directly covered by that alias without being excluded,
   // all roots are guaranteed to share the same provider.
   const peerMappings = installedMappings.filter((mapping) => mapping.originalName === peer);
-  if (peerMappings.length === 1 && peerMappings[0]!.importerPaths) {
-    const aliasProvider = aliases.get(peerMappings[0]!.aliasName);
-    const positivePaths = new Set(peerMappings[0]!.importerPaths);
-    const prunedPaths = new Set(peerMappings[0]!.excludedImporterPaths ?? []);
+  if (peerMappings.length === 1) {
+    const mapping = peerMappings[0]!;
+    const aliasProvider = aliases.get(mapping.aliasName);
+    const positivePaths = new Set(mapping.importerPaths);
+    const prunedPaths = new Set(mapping.excludedImporterPaths ?? []);
     const isRootExcluded = (name: string, manifestName: string | undefined, packagePath: string) =>
       excludedForPeer.some(
         (excluded) =>

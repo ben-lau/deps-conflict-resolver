@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { DependencyPath, PackageJson } from '../types';
+import type { PackageJson } from '../types';
+import type { PhysicalPeerRequest } from './planning-types';
 import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/fs';
 import { getEffectivePeerDependencies, type EffectivePeerEntry } from '../utils/peer-overrides';
 import {
@@ -106,7 +107,7 @@ function findRootRequests(
 /** Find all workspace imports that can reach one of the selected entry owners. */
 export function collectWorkspaceEntryNames(
   graph: InstalledDependencyGraph,
-  requests: readonly DependencyPath[],
+  requests: readonly PhysicalPeerRequest[],
 ): string[] {
   if (graph.workspaceParents.size === 0) return [];
 
@@ -114,7 +115,7 @@ export function collectWorkspaceEntryNames(
   const seenRequests = new Set<RootRequest[]>();
   for (const { packagePath, path } of requests) {
     const name = path.at(-1);
-    if (!name || !packagePath) continue;
+    if (!name) continue;
     const owners = graph.rootRequests.get(name)?.get(packagePath);
     if (!owners || seenRequests.has(owners)) continue;
     seenRequests.add(owners);
