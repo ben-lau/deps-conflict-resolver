@@ -97,6 +97,47 @@ describe('Vite final configuration', () => {
     expect(() => plugin(previewOptions)).toThrow(/preparedPlan.*offline: true/);
   });
 
+  it('does not write the first strict watch output after the project directory is removed', async () => {
+    const root = fixture('2.7.16');
+    const directory = join(root, 'src');
+    mkdirSync(directory);
+    const output = join(root, 'dist/runtime.cjs');
+    const builder = await createBuilder(
+      {
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          plugin({ projectRoot: directory, dependencies: ['legacy'], offline: true, strict: true }),
+        ],
+        build: {
+          lib: { entry: join(root, 'entry.js'), formats: ['cjs'], fileName: () => 'runtime.cjs' },
+          watch: { chokidar: { usePolling: true } },
+        },
+      },
+      true,
+    );
+    rmSync(directory, { recursive: true });
+    const watcher = await builder.build(builder.environments.client!);
+    if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
+    try {
+      const error = await new Promise<string | undefined>((resolve) => {
+        watcher.on('event', (event) => {
+          if (event.code === 'ERROR') resolve(event.error.message);
+          if (event.code === 'END') resolve(undefined);
+        });
+      });
+      expect(error).toEqual(
+        expect.stringContaining(
+          'Project directory does not exist or is not a directory: ' + directory,
+        ),
+      );
+      expect(existsSync(output)).toBe(false);
+    } finally {
+      await watcher.close();
+    }
+  });
+
   it.each([
     { watch: false, existingDirectory: false },
     { watch: true, existingDirectory: true },

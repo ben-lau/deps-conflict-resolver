@@ -10,7 +10,6 @@ import {
   canonicalPath,
   fileExists,
   findPackagePath,
-  findProjectRoot,
   iterateParentDirs,
   readPackageJsonCached,
   type PackageLookupTrace,
@@ -48,12 +47,11 @@ function observeProjectLockfiles(projectRoot: string, owner: string) {
 }
 
 function watchFiles(
-  projectRoot: string,
-  owner: string,
+  lockfiles = { existing: new Set<string>(), missing: new Set<string>() },
   installedPaths?: ReadonlyMap<string, string>,
 ): WatchedFiles {
   return {
-    ...observeProjectLockfiles(projectRoot, owner),
+    ...lockfiles,
     providerFiles: new Set(),
     missingProviderDirectories: new Map(),
     installedPaths: new Map(installedPaths),
@@ -100,7 +98,7 @@ export function collectWatchFiles(
     previous?: WatchedFiles;
   },
 ): WatchedFiles {
-  const watched = watchFiles(projectRoot, owner, installedPaths);
+  const watched = watchFiles(observeProjectLockfiles(projectRoot, owner), installedPaths);
   const manifestFiles = analysis?.watchFiles ?? [];
   if (failed) {
     addRecoveryWatchFiles(watched, previous, manifestFiles);
@@ -175,20 +173,25 @@ export function collectWatchFiles(
 
 export function recoverWatchFiles(
   requestedRoot: string,
+  recoveryRoot: string | undefined,
   previous: WatchedFiles | undefined,
   partial: readonly string[] = [],
 ): WatchedFiles {
-  const root = canonicalPath(findProjectRoot(requestedRoot) ?? requestedRoot);
-  const owner = getProjectPreparation(root).owner;
-  const watched = watchFiles(root, owner);
+  const files = [join(requestedRoot, 'package.json'), ...partial];
+  let lockfiles: ReturnType<typeof observeProjectLockfiles> | undefined;
+  if (recoveryRoot) {
+    const projectRoot = canonicalPath(recoveryRoot);
+    const owner = getProjectPreparation(projectRoot).owner;
+    lockfiles = observeProjectLockfiles(projectRoot, owner);
+    files.push(join(projectRoot, 'package.json'), join(owner, 'package.json'));
+  } else {
+    // The directory can reappear before it contains a manifest.
+    files.push(requestedRoot);
+  }
+  const watched = watchFiles(lockfiles);
   // These paths only wake up a later compilation. The failed generation
   // cannot supply a reusable analysis snapshot.
-  addRecoveryWatchFiles(watched, previous, [
-    join(requestedRoot, 'package.json'),
-    join(root, 'package.json'),
-    join(owner, 'package.json'),
-    ...partial,
-  ]);
+  addRecoveryWatchFiles(watched, previous, files);
   return watched;
 }
 

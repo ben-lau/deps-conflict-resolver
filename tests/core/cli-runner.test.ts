@@ -78,12 +78,18 @@ describe('doctor and prepare commands', () => {
     async (kind) => {
       const lockfile = join(root, 'package-lock.json');
       writeFileSync(lockfile, '{"lockfileVersion":3}');
-      writeAlias();
-      const install = vi.fn();
+      const fetch = mockRegistry({ name: 'vue', version: '2.7.16' });
+      const install = vi.fn().mockResolvedValue({
+        success: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: 'unexpected install',
+      });
       vi.spyOn(packageManager, 'createPackageManagerAdapter').mockReturnValue({ install });
       const files = ['package.json', 'package-lock.json'].map((file) => join(root, file));
       const before = files.map((file) => readFileSync(file, 'utf8'));
       const invalidRoot = join(root, kind === 'file' ? 'package.json' : 'misspelled');
+      const error = 'Project directory does not exist or is not a directory: ' + invalidRoot;
       const config = join(root, 'resolver.json');
       writeFileSync(config, JSON.stringify({ projectRoot: invalidRoot }));
       const location = kind === 'config' ? ['--config', config] : ['--root', invalidRoot];
@@ -91,13 +97,41 @@ describe('doctor and prepare commands', () => {
       expect(await runCli(['prepare', 'legacy', '--strict', '--json', ...location], output)).toBe(
         1,
       );
-      expect(JSON.parse(stdout)).toMatchObject({
-        error: expect.stringContaining(invalidRoot),
-      });
+      expect(JSON.parse(stdout)).toMatchObject({ error });
+      await expect(
+        createResolver({
+          projectRoot: invalidRoot,
+          dependencies: ['legacy'],
+          autoInstall: true,
+          registry: 'https://registry.example.test',
+        }).then((resolver) => resolver.getOptions().projectRoot),
+      ).rejects.toThrow(error);
+      expect(fetch).not.toHaveBeenCalled();
       expect(install).not.toHaveBeenCalled();
       expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
     },
   );
+
+  it('finds the owning project from an existing subdirectory', async () => {
+    writeAlias();
+    const child = join(root, 'src');
+    mkdirSync(child);
+
+    expect(
+      await runCli(
+        ['doctor', 'legacy', '--root', child, '--offline', '--strict', '--json'],
+        output,
+      ),
+    ).toBe(0);
+    expect(JSON.parse(stdout).projectRoot).toBe(root);
+    const resolver = await createResolver({
+      projectRoot: child,
+      dependencies: ['legacy'],
+      offline: true,
+      strict: true,
+    });
+    expect(resolver.getOptions().projectRoot).toBe(realpathSync(root));
+  });
 
   it('emits clean JSON, discovers runtime dependencies, and leaves files unchanged', async () => {
     writeAlias();

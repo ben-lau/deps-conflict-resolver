@@ -6,7 +6,7 @@ import {
   readPackageJsonCached,
   findProjectRoot,
 } from '../../src/utils/fs';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync, type Stats } from 'fs';
 
 // Mock fs 模块
 vi.mock('fs', async () => {
@@ -15,6 +15,7 @@ vi.mock('fs', async () => {
     ...actual,
     existsSync: vi.fn(),
     readFileSync: vi.fn(),
+    statSync: vi.fn(),
   };
 });
 
@@ -113,6 +114,10 @@ describe('fs utils', () => {
   });
 
   describe('findProjectRoot', () => {
+    beforeEach(() => {
+      vi.mocked(statSync).mockReturnValue({ isDirectory: () => true } as Stats);
+    });
+
     it('should find project root when package.json exists', () => {
       vi.mocked(existsSync).mockImplementation((path) => {
         return path === join('/project/src', 'package.json')

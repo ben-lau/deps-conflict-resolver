@@ -9,6 +9,7 @@ import type { PreparationMetrics } from './preparation-metrics';
 import {
   currentDependencyInputs,
   observedExists,
+  observedIsDirectory,
   observedLookupDirectory,
   observedLookupManifest,
   observedReadText,
@@ -190,10 +191,15 @@ export function readVisiblePackageJson(
   return readPackageJsonCached(packagePath);
 }
 
-/**
- * 查找项目根目录（通过向上查找 package.json）
- */
+export function assertProjectDirectory(directory: string): void {
+  if (!observedIsDirectory(directory)) {
+    throw new Error('Project directory does not exist or is not a directory: ' + directory);
+  }
+}
+
+/** Find the nearest package.json from a valid starting directory. */
 export function findProjectRoot(startDir: string): string | null {
+  assertProjectDirectory(startDir);
   for (const dir of iterateParentDirs(startDir)) {
     if (fileExists(join(dir, 'package.json'))) {
       return dir;

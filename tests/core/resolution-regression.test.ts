@@ -1971,6 +1971,65 @@ describe('resolution correctness with installed packages', () => {
     },
   );
 
+  it('retries a missing watch directory once it exists and invalidates it on removal', async () => {
+    const root = project({});
+    const lockfile = join(root, 'package-lock.json');
+    writeFileSync(lockfile, '{"lockfileVersion":3}');
+    const requested = join(root, 'src');
+    const resolver = createPreparationResolver(
+      { ...baseOptions(requested, []), offline: true, strict: true },
+      {},
+    );
+    const build = getResolverBuild(resolver);
+    const error = 'Project directory does not exist or is not a directory: ' + requested;
+
+    try {
+      await expect(build.refreshForWatch({})).rejects.toThrow(error);
+      const recovery = build.snapshot().watchFiles;
+      expect(recovery?.missing).toEqual(new Set([requested, join(requested, 'package.json')]));
+      expect(recovery?.existing).toEqual(new Set());
+
+      mkdirSync(requested);
+      await expect(build.refreshForWatch({})).resolves.toBe(false);
+      expect(resolver.getOptions().projectRoot).toBe(root);
+      expect(build.snapshot().watchFiles?.existing).toContain(lockfile);
+
+      rmSync(requested, { recursive: true });
+      await expect(build.refreshForWatch({})).rejects.toThrow(error);
+      expect(build.snapshot().analysis).toBeNull();
+    } finally {
+      build.closeWatch();
+    }
+  });
+
+  it('watches the missing owner manifest when the starting directory is valid', async () => {
+    const owner = project({});
+    const manifest = join(owner, 'package.json');
+    const lockfile = join(owner, 'package-lock.json');
+    const requested = join(owner, 'src');
+    rmSync(manifest);
+    writeFileSync(lockfile, '{"lockfileVersion":3}');
+    mkdirSync(requested);
+    const resolver = createPreparationResolver(
+      { ...baseOptions(requested, []), offline: true, strict: true },
+      {},
+    );
+    const build = getResolverBuild(resolver);
+
+    try {
+      await expect(build.refreshForWatch({})).rejects.toThrow('Could not find package.json');
+      const recovery = build.snapshot().watchFiles;
+      expect(recovery?.existing).toContain(lockfile);
+      expect(recovery?.missing).toContain(manifest);
+
+      writeFileSync(manifest, '{"name":"host","version":"1.0.0"}');
+      await expect(build.refreshForWatch({})).resolves.toBe(false);
+      expect(resolver.getOptions().projectRoot).toBe(owner);
+    } finally {
+      build.closeWatch();
+    }
+  });
+
   it('reuses watch analysis until a host request changes its physical scope membership', async () => {
     const root = project({
       dependencies: {

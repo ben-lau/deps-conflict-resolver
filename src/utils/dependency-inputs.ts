@@ -205,9 +205,13 @@ function isLookupManifest(path: string): boolean {
   return lookupStat(path)?.isFile() === true;
 }
 
+export function observedIsDirectory(path: string): boolean {
+  return observe(path, isLookupDirectory);
+}
+
 export function observedLookupDirectory(path: string): boolean {
   try {
-    return observe(path, isLookupDirectory);
+    return observedIsDirectory(path);
   } catch {
     // Still try the manifest when directory metadata could not be read.
     return true;

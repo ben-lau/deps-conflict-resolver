@@ -11,6 +11,7 @@ import type {
 import { DEFAULT_ALIAS_PREFIX, DEFAULT_NPM_REGISTRY } from '../constants';
 import { bindLogScope, createLogger, withResolverLogging } from '../utils/logger';
 import {
+  assertProjectDirectory,
   clearPackageJsonCache,
   createFileSystemCache,
   findProjectRoot,
@@ -93,6 +94,7 @@ interface AnalysisCandidate extends AnalyzedProject {
 interface WatchCapture {
   key?: string;
   inputs?: DependencyInputs;
+  recoveryRoot?: string;
   recoveryFiles?: readonly string[];
 }
 
@@ -200,6 +202,7 @@ export class DepsConflictResolver {
   };
   private installer: PackageInstaller | null = null;
 
+  private startingDirectory?: string;
   private analysisCandidate: PlannedAnalysisResult | null = null;
   private published: PublishedGeneration | null = null;
   private initialized = false;
@@ -397,7 +400,12 @@ export class DepsConflictResolver {
     } catch (error) {
       const requestedRoot = resolvePath(this.userOptions.projectRoot ?? process.cwd());
       this.recoveryWatchFiles = this.withPreparationContext(() =>
-        recoverWatchFiles(requestedRoot, previousFiles, capture.recoveryFiles),
+        recoverWatchFiles(
+          requestedRoot,
+          capture.recoveryRoot,
+          previousFiles,
+          capture.recoveryFiles,
+        ),
       );
       throw error;
     }
@@ -470,6 +478,7 @@ export class DepsConflictResolver {
     clearPackageJsonCache(this.fileSystemCache);
     this.snapshotGeneration++;
     published?.rules.matcher?.clear?.();
+    this.startingDirectory = undefined;
     this.analysisCandidate = null;
     this.installer = null;
   }
@@ -500,6 +509,7 @@ export class DepsConflictResolver {
     // 验证项目根目录
     const projectRoot = resolvePath(this.userOptions.projectRoot ?? process.cwd());
     const validRoot = findProjectRoot(projectRoot);
+    if (watch) watch.recoveryRoot = validRoot ?? projectRoot;
     if (!validRoot) {
       throw new Error(`Could not find package.json in ${projectRoot} or parent directories`);
     }
@@ -519,6 +529,7 @@ export class DepsConflictResolver {
     this.options = await this.metrics.measureAsync('environment', () =>
       this.resolveOptions(this.userOptions, physicalRoot, environment),
     );
+    this.startingDirectory = projectRoot;
 
     // 初始化子模块
     this.installer = createPackageInstaller(this.options, () => {
@@ -1016,6 +1027,7 @@ export class DepsConflictResolver {
     const revision = this.preparation?.revision;
     const generation = this.snapshotGeneration;
     const fingerprint = this.published?.signature;
+    const directory = this.startingDirectory;
     return () => {
       if (
         revision !== this.preparation?.revision ||
@@ -1025,6 +1037,7 @@ export class DepsConflictResolver {
         throw this.projectChanged('Dependencies changed during compilation. Run the build again.');
       }
       this.snapshotCurrent();
+      if (directory) assertProjectDirectory(directory);
     };
   }
 
