@@ -200,7 +200,7 @@ module.exports = {
 
 ### 预览入口配置
 
-`init` 优先采用命令行包名，其次采用配置里的 `dependencies`，包括空列表 `[]`。两者都省略时，`init` 根据已安装包的清单和显式 `peerOverrides` 推荐入口。通过 `--config` 传入的 `aliasPrefix`、`peerOverrides`、`includeRedirects` 和 `excludeRedirects` 会保留在建议中。有建议入口时，`--write-config` 会将建议写入新的 JSON 文件。找不到待写入的入口包时，命令会拒绝写入、保留诊断并返回退出码 `1`。
+`init` 优先采用命令行包名，其次采用配置里的 `dependencies`，包括空列表 `[]`。两者都省略时，`init` 根据已安装包的清单和显式 `peerOverrides` 推荐入口。通过 `--config` 传入的 `aliasPrefix`、`peerOverrides`、`includeRedirects` 和 `excludeRedirects` 会保留在建议中。`--write-config` 将建议写入新的 JSON 文件。候选入口中有缺失包时，`init` 保留诊断并省略配置建议，写入请求返回退出码 `1`。
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json

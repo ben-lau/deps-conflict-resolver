@@ -200,7 +200,7 @@ module.exports = {
 
 ### Preview Entry Configuration
 
-`init` uses package names from the command line first, then the configured `dependencies` list, including `[]`. With both omitted, it suggests entries from installed manifests and explicit `peerOverrides`. Pass an existing config via `--config` to carry its `aliasPrefix`, `peerOverrides`, `includeRedirects`, and `excludeRedirects` into the suggestions. Use `--write-config` to save a suggestion with entries to a new JSON file. If any entry in the proposed file is missing, the command rejects the write, reports the diagnostics, and exits with code `1`.
+`init` uses package names from the command line first, then the configured `dependencies` list, including `[]`. With both omitted, it suggests entries from installed manifests and explicit `peerOverrides`. Pass an existing config via `--config` to carry its `aliasPrefix`, `peerOverrides`, `includeRedirects`, and `excludeRedirects` into the suggestions. `--write-config` saves the suggested options to a new JSON file. When any proposed entry is missing, `init` reports the diagnostics and omits the suggestion. A write request in that case exits with code `1`.
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json

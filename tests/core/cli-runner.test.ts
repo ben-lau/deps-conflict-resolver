@@ -339,29 +339,47 @@ describe('doctor and prepare commands', () => {
     expect(existsSync(config)).toBe(scenario.suggestedConfig !== undefined);
   });
 
-  it('reports missing explicit entries and refuses to write the config', async () => {
-    const config = join(root, 'suggested.json');
-    const args = ['init', 'legacy', 'missing-entry', '--root', root, '--write-config', config];
+  it.each(['arguments', 'config'])(
+    'withholds init suggestions when entries from %s cannot be found',
+    async (source) => {
+      const dependencies = ['legacy', 'missing-entry'];
+      const input = join(root, 'resolver.json');
+      writeFileSync(input, JSON.stringify({ dependencies }));
+      const selection = source === 'config' ? ['--config', input] : dependencies;
+      const destination = join(root, 'suggested.json');
+      const cases = [
+        { flags: [], exitCode: 0 },
+        { flags: ['--strict'], exitCode: 1 },
+        { flags: ['--write-config', destination], exitCode: 1 },
+      ];
 
-    expect(await runCli(args, output)).toBe(1);
-    expect(stdout).toContain(
-      '[DEPENDENCY_NOT_FOUND] Configured dependency not found: missing-entry',
-    );
-    expect(stdout).toContain('No config file was written.');
-    expect(existsSync(config)).toBe(false);
+      for (const { flags, exitCode } of cases) {
+        const args = ['init', ...selection, '--root', root, ...flags];
 
-    stdout = '';
-    expect(await runCli([...args, '--strict', '--json'], output)).toBe(1);
-    const report = JSON.parse(stdout);
-    expect(report).toMatchObject({
-      dependencies: ['legacy', 'missing-entry'],
-      diagnostics: expect.arrayContaining([
-        expect.objectContaining({ code: 'DEPENDENCY_NOT_FOUND', packageName: 'missing-entry' }),
-      ]),
-    });
-    expect(report).not.toHaveProperty('configFile');
-    expect(existsSync(config)).toBe(false);
-  });
+        stdout = '';
+        expect(await runCli(args, output)).toBe(exitCode);
+        expect(stdout).toContain(
+          '[DEPENDENCY_NOT_FOUND] Configured dependency not found: missing-entry',
+        );
+        expect(stdout).not.toContain('Suggested resolver options');
+        if (flags.includes('--write-config'))
+          expect(stdout).toContain('No config file was written.');
+
+        stdout = '';
+        expect(await runCli([...args, '--json'], output)).toBe(exitCode);
+        const report = JSON.parse(stdout);
+        expect(report).toMatchObject({
+          dependencies,
+          diagnostics: expect.arrayContaining([
+            expect.objectContaining({ code: 'DEPENDENCY_NOT_FOUND', packageName: 'missing-entry' }),
+          ]),
+        });
+        expect(report).not.toHaveProperty('suggestedConfig');
+        expect(report).not.toHaveProperty('configFile');
+        expect(existsSync(destination)).toBe(false);
+      }
+    },
+  );
 
   it('keeps configured entries and redirect rules while reporting unresolved errors in init', async () => {
     writeAlias();
