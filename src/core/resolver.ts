@@ -14,12 +14,9 @@ import {
   clearPackageJsonCache,
   createFileSystemCache,
   findProjectRoot,
-  getCachedRealPath,
-  readPackageJsonCached,
   withFileSystemCache,
 } from '../utils/fs';
 import {
-  currentDependencyInputs,
   DependencyInputs,
   observedRealpath,
   withoutDependencyInputs,
@@ -29,7 +26,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createEnvironmentDetector, type EnvironmentDetector } from './environment-detector';
 import { createDependencyAnalyzer } from './dependency-analyzer';
-import { createAliasManager, AliasManager } from './alias-manager';
 import { createPackageInstaller, PackageInstaller } from './package-installer';
 import { NpmRegistryClient, type RegistryClient } from './registry-client';
 import type { PlannedAliasMapping, PlannedAnalysisResult } from './planning-types';
@@ -45,18 +41,31 @@ import { resolve as resolvePath } from 'node:path';
 import { PreparationMetrics, type PreparationTimings } from '../utils/preparation-metrics';
 import { requestPackageName } from '../utils/module-request';
 import {
-  createAliasProviderVerifier,
-  createPeerProviderVerifier,
   type RequiredPeerProviderCheck,
   type VerifyPeerProvider,
 } from './installed-peer-providers';
 import {
-  DependencyWatch,
-  type AnalyzedProject,
-  type AnalysisSnapshot,
+  canReuseWatchSnapshot,
+  collectWatchFiles,
+  recoverWatchFiles,
   type WatchChanges,
   type WatchedFiles,
+  type WatchSnapshot,
 } from './dependency-watch';
+
+import {
+  compileActiveMappings,
+  emptyDraft,
+  generationDiagnostics,
+  inspectGeneration,
+  publishGeneration,
+  setDraftAnalysis,
+  type AnalyzedProject,
+  type GenerationEvidence,
+  type PublishedGeneration,
+  type ResolutionDraft,
+} from './resolution-generation';
+import { completedMappings, prepareAliases } from './alias-preparation';
 
 const logger = createLogger('resolver');
 const peerOverrideWarningScope = new AsyncLocalStorage<Set<string> | undefined>();
@@ -70,41 +79,16 @@ const DEFAULT_OPTIONS = {
   aliasPrefix: 'aliased-',
 } as const;
 
+interface AnalysisCandidate extends AnalyzedProject {
+  revision: number;
+  key: string;
+  inputs: DependencyInputs;
+}
+
 interface WatchCapture {
   key?: string;
   inputs?: DependencyInputs;
   recoveryFiles?: readonly string[];
-}
-
-interface ResolutionDraft {
-  analysis: PlannedAnalysisResult | null;
-  packageLookups?: PackageLookups;
-  peerProviderChecks?: readonly RequiredPeerProviderCheck[];
-  matcher: AliasManager | null;
-  activeMappings: PlannedAliasMapping[];
-  installation: InstallReport | null;
-  installDiagnostics: ResolverDiagnostic[];
-}
-
-interface PublishedGeneration {
-  readonly rules: Readonly<ResolutionDraft>;
-  readonly revision: number;
-  readonly signature: string;
-  readonly providers: ReadonlyMap<string, string>;
-  readonly aliasVerifier?: ReturnType<typeof createAliasProviderVerifier>;
-  readonly peerVerifier?: ReturnType<typeof createPeerProviderVerifier>;
-  readonly error: ResolutionError | null;
-  readonly invalidated: boolean;
-}
-
-function emptyDraft(): ResolutionDraft {
-  return {
-    analysis: null,
-    matcher: null,
-    activeMappings: [],
-    installation: null,
-    installDiagnostics: [],
-  };
 }
 
 export interface ModuleRedirect {
@@ -146,14 +130,6 @@ export function assertSupportedOptions(options: DepsConflictResolverOptions): vo
   if ('preparedPlan' in options) {
     throw new Error('preparedPlan has been removed. Use offline: true for read-only preparation.');
   }
-}
-
-function importerAmbiguityKey({ packageName, aliases, importerPaths }: ResolverDiagnostic): string {
-  return JSON.stringify([
-    packageName,
-    aliases,
-    importerPaths?.map((path) => path.replace(/\\/g, '/')),
-  ]);
 }
 
 function inputKey(options: DepsConflictResolverOptions): string | undefined {
@@ -201,7 +177,7 @@ export class DepsConflictResolver {
   };
   private installer: PackageInstaller | null = null;
 
-  private draft = emptyDraft();
+  private analysisCandidate: PlannedAnalysisResult | null = null;
   private published: PublishedGeneration | null = null;
   private initialized = false;
   private initializationPromise: Promise<void> | null = null;
@@ -211,7 +187,7 @@ export class DepsConflictResolver {
   private notificationScope?: AsyncLocalStorage<{ running: boolean }>;
   private snapshotGeneration = 0;
   private initialReplanNeeded = false;
-  private readonly watch = new DependencyWatch();
+  private recoveryWatchFiles?: WatchedFiles;
   private tracksPackageLookups = false;
   private includesNameProjection = true;
   private defersPeerProviderChecks = false;
@@ -249,19 +225,19 @@ export class DepsConflictResolver {
       this.includesNameProjection = false;
     },
     refreshForWatch: (changes) => this.refreshForWatch(changes),
-    closeWatch: () => this.watch.close(),
+    closeWatch: () => this.closeWatch(),
     snapshot: () => {
-      const { analysis, packageLookups } = this.visibleRules();
-      const watchFiles = this.watch.files;
+      const generation = this.published;
+      const packageLookups = generation?.rules.packageLookups;
       return {
-        analysis,
-        providers: this.published?.providers ?? new Map(),
+        analysis: generation ? generation.rules.analysis : this.analysisCandidate,
+        providers: generation?.providers ?? new Map(),
         packageLookups: packageLookups && {
           ...packageLookups,
-          paths: watchFiles?.installedPaths ?? packageLookups.paths,
+          paths: generation?.watch?.files.installedPaths ?? packageLookups.paths,
         },
         observedPackagePaths: packageLookups?.paths,
-        watchFiles,
+        watchFiles: this.watchedFiles(),
       };
     },
   };
@@ -351,7 +327,12 @@ export class DepsConflictResolver {
       // Only clear the promise that failed. A caller may have started a retry
       // after another concurrent caller observed the rejection.
       if (this.initializationPromise === initialization) {
-        if (watch) watch.recoveryFiles = this.draft.analysis?.watchFiles;
+        if (watch) {
+          watch.recoveryFiles =
+            this.published?.rules.analysis?.watchFiles ??
+            watch.recoveryFiles ??
+            this.analysisCandidate?.watchFiles;
+        }
         this.initializationPromise = null;
         this.rollbackGeneration();
       }
@@ -373,10 +354,11 @@ export class DepsConflictResolver {
   }
 
   private async refreshForWatch(changes: WatchChanges): Promise<boolean> {
-    const previous = this.watch.candidate(this.watchKey(), changes);
-    if (previous) {
+    const generation = this.published;
+    const snapshot = generation?.watch?.snapshot;
+    if (generation && snapshot && canReuseWatchSnapshot(snapshot, this.watchKey(), changes)) {
       try {
-        if (await this.reuseWatchSnapshot(previous)) return true;
+        if (await this.reuseWatchSnapshot(generation, snapshot)) return true;
       } catch {
         // A fresh preparation handles errors with the normal resolver policy.
       }
@@ -391,7 +373,7 @@ export class DepsConflictResolver {
       this.assertWatchCanWait();
       await pending.catch(() => undefined);
     }
-    const previousFiles = this.watch.files;
+    const previousFiles = this.watchedFiles();
     const key = this.watchKey();
     const capture: WatchCapture = {
       key,
@@ -402,25 +384,26 @@ export class DepsConflictResolver {
       await this.initializePreparation(capture);
     } catch (error) {
       const requestedRoot = resolvePath(this.userOptions.projectRoot ?? process.cwd());
-      this.withPreparationContext(() =>
-        this.watch.recover(requestedRoot, previousFiles, capture.recoveryFiles),
+      this.recoveryWatchFiles = this.withPreparationContext(() =>
+        recoverWatchFiles(requestedRoot, previousFiles, capture.recoveryFiles),
       );
       throw error;
     }
     return false;
   }
 
-  private async reuseWatchSnapshot(snapshot: AnalysisSnapshot): Promise<boolean> {
+  private async reuseWatchSnapshot(
+    generation: PublishedGeneration,
+    snapshot: WatchSnapshot,
+  ): Promise<boolean> {
     const preparation = this.preparation;
     if (!preparation || !this.initialized) return false;
     const isCurrent = () =>
       this.initialized &&
       !this.installationPromise &&
-      this.watch.snapshot === snapshot &&
-      this.published?.rules.analysis === snapshot.result &&
+      this.published === generation &&
       snapshot.key === this.watchKey() &&
-      preparation.revision === snapshot.revision &&
-      !this.published.invalidated &&
+      !generation.invalidated &&
       this.snapshotCurrent();
     const reused = await withProjectPreparation(
       preparation,
@@ -430,7 +413,7 @@ export class DepsConflictResolver {
         // Build inputs can change an importer's path or owning manifest even
         // when the dependency analysis and its rules are still current.
         clearPackageJsonCache(this.fileSystemCache);
-        this.published?.rules.matcher?.clearImporterCache();
+        generation.rules.matcher?.clearImporterCache();
         return true;
       },
       undefined,
@@ -468,13 +451,14 @@ export class DepsConflictResolver {
     this.initialized = false;
     if (this.snapshotObserver) this.preparation?.observers.delete(this.snapshotObserver);
     this.snapshotObserver = null;
+    this.recoveryWatchFiles = this.watchedFiles();
+    const published = this.published;
     this.published = null;
     this.initialReplanNeeded = false;
-    this.watch.snapshot = undefined;
     clearPackageJsonCache(this.fileSystemCache);
     this.snapshotGeneration++;
-    this.draft.matcher?.clear?.();
-    this.draft = emptyDraft();
+    published?.rules.matcher?.clear?.();
+    this.analysisCandidate = null;
     this.installer = null;
   }
 
@@ -525,7 +509,6 @@ export class DepsConflictResolver {
     );
 
     // 初始化子模块
-    this.draft.matcher = createAliasManager(this.options, this.fileSystemCache);
     this.installer = createPackageInstaller(this.options, () => {
       this.metrics.counts.packageManagerRuns++;
     });
@@ -539,11 +522,11 @@ export class DepsConflictResolver {
 
     const preparation = this.preparation;
     const prepare = async (
-      analysis?: AnalysisSnapshot,
+      analysis?: AnalysisCandidate,
       initialEnvironment?: EnvironmentDetector,
     ) => {
       // Keep the lock through installation and publication.
-      await withProjectPreparation(
+      const prepared = await withProjectPreparation(
         preparation,
         (markChanged) =>
           this.prepareInitialSnapshot(markChanged, initialEnvironment, analysis, watch),
@@ -552,16 +535,17 @@ export class DepsConflictResolver {
         this.trackLockWait,
       );
       await waitForProjectPreparation(preparation);
+      return prepared;
     };
     // A user hook runs outside the lock and can change registry configuration.
-    await prepare(candidate, onAnalysisComplete ? undefined : environment);
+    let prepared = await prepare(candidate, onAnalysisComplete ? undefined : environment);
     // A writer can introduce an alias that the observer cannot install under
     // the writer's lock. Give the initial preparation one chance to catch up.
     const replanned = this.initialReplanNeeded;
-    if (replanned) await prepare();
-    await this.notifyInstallComplete();
+    if (replanned) prepared = await prepare();
+    await this.notifyInstallComplete(prepared.rules);
     if (!replanned && this.initialReplanNeeded) await prepare();
-    this.assertResolved();
+    this.assertResolved(this.published?.rules);
 
     this.logDiagnostics();
 
@@ -574,7 +558,7 @@ export class DepsConflictResolver {
     preparation: ProjectPreparation,
     hook: NonNullable<PluginHooks['onAnalysisComplete']>,
     environment: EnvironmentDetector,
-  ): Promise<AnalysisSnapshot | undefined> {
+  ): Promise<AnalysisCandidate | undefined> {
     const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
     const analyze = () => this.analyzeCurrent({ registryClient, includeNameProjection: true });
     const { result, candidate } = await withProjectPreparation(
@@ -601,7 +585,7 @@ export class DepsConflictResolver {
     // Keep the reusable candidate separate from user code. Hooks can also
     // prepare the same workspace, so the notification runs outside the lock.
     const observed = structuredClone(result);
-    this.draft.analysis = observed;
+    this.analysisCandidate = observed;
     await this.runPreparationHook(() => hook.call(this.hooks, observed));
     return candidate;
   }
@@ -609,9 +593,10 @@ export class DepsConflictResolver {
   private async prepareInitialSnapshot(
     markChanged: () => void,
     initialEnvironment: EnvironmentDetector | undefined,
-    candidate?: AnalysisSnapshot,
+    candidate?: AnalysisCandidate,
     watch?: WatchCapture,
-  ): Promise<void> {
+  ): Promise<PublishedGeneration> {
+    const draft = emptyDraft(this.published?.rules.installation);
     try {
       const environment =
         initialEnvironment ??
@@ -625,7 +610,8 @@ export class DepsConflictResolver {
         this.options.registry = await environment.getRegistryForPackageManager('yarn');
       }
       const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
-      this.setAnalysis(
+      setDraftAnalysis(
+        draft,
         candidate &&
           candidate.revision === this.preparation?.revision &&
           candidate.key === inputKey(this.options) &&
@@ -633,11 +619,11 @@ export class DepsConflictResolver {
           ? candidate
           : await this.analyzeCurrent({ clearCache: false, registryClient }),
       );
-      this.assertResolved(null);
+      this.assertResolved(draft, null);
       if (!this.options.autoInstall) {
-        this.publishWithoutInstallation();
+        this.prepareWithoutInstallation(draft);
       } else {
-        const installing = this.installGeneration(markChanged, registryClient);
+        const installing = this.installGeneration(draft, markChanged, registryClient);
         this.installationPromise = installing;
         try {
           await installing;
@@ -645,35 +631,20 @@ export class DepsConflictResolver {
           this.installationPromise = null;
         }
       }
-      this.observeSnapshot();
-      if (watch) this.recordWatchFiles();
-      if (watch) {
-        if (watch.inputs?.reusable && watch.key !== undefined && watch.key === this.watchKey()) {
-          this.watch.snapshot = {
-            result: this.draft.analysis!,
-            packageLookups: this.draft.packageLookups,
-            peerProviderChecks: this.draft.peerProviderChecks,
-            revision: this.published!.revision,
-            key: watch.key,
-            inputs: watch.inputs,
-          };
-        }
-      }
+      return this.observeSnapshot(draft, watch);
     } finally {
+      if (watch && draft.analysis) watch.recoveryFiles = draft.analysis.watchFiles;
       clearPackageJsonCache();
     }
   }
 
-  private recordWatchFiles(): void {
-    this.watch.recordFiles(
-      this.options.projectRoot,
-      this.preparation!.owner,
-      this.draft.analysis,
-      this.options.dependencies,
-      this.draft.activeMappings,
-      !!this.published?.error,
-      this.draft.packageLookups?.paths,
-    );
+  private watchedFiles(): WatchedFiles | undefined {
+    return this.published?.watch?.files ?? this.recoveryWatchFiles;
+  }
+
+  private closeWatch(): void {
+    this.recoveryWatchFiles = undefined;
+    if (this.published?.watch) this.published = { ...this.published, watch: undefined };
   }
 
   /**
@@ -695,36 +666,45 @@ export class DepsConflictResolver {
   }
 
   private async prepareInstallation(): Promise<void> {
-    if ((!this.initialized && !this.draft.analysis) || !this.installer || !this.preparation) {
+    if (
+      (!this.initialized && !this.analysisCandidate && !this.published?.rules.analysis) ||
+      !this.installer ||
+      !this.preparation
+    ) {
       throw new Error('Resolver not initialized. Call initialize() first.');
     }
     this.preparing = true;
+    let prepared: PublishedGeneration;
     try {
-      await withProjectPreparation(
+      prepared = await withProjectPreparation(
         this.preparation,
         async (markChanged) => {
+          const draft = emptyDraft(this.published?.rules.installation);
           try {
             const registryClient = new NpmRegistryClient(this.metrics, this.options);
-            this.watch.snapshot = undefined;
-            this.draft = { ...emptyDraft(), installation: this.draft.installation };
-            this.setAnalysis(await this.analyzeCurrent({ clearCache: false, registryClient }));
-            this.assertResolved(null);
-            if (!this.options.offline) await this.installGeneration(markChanged, registryClient);
-            else this.publishWithoutInstallation();
-            this.observeSnapshot();
-            if (this.watch.files) this.recordWatchFiles();
+            setDraftAnalysis(
+              draft,
+              await this.analyzeCurrent({ clearCache: false, registryClient }),
+            );
+            this.assertResolved(draft, null);
+            if (!this.options.offline) {
+              await this.installGeneration(draft, markChanged, registryClient);
+            } else {
+              this.prepareWithoutInstallation(draft);
+            }
+            return this.observeSnapshot(draft, undefined, true);
           } catch (error) {
-            this.draft.activeMappings = [];
-            this.draft.matcher = null;
+            draft.activeMappings = [];
+            draft.matcher = null;
             if (!(error instanceof ResolutionError && error.preparation)) {
-              this.draft.installDiagnostics.push({
+              draft.installDiagnostics.push({
                 code: 'PROJECT_STATE_CHANGED',
                 severity: 'error',
                 packageName: this.options.dependencies.join(', '),
                 message: 'Could not prepare dependency rules: ' + String(error),
               });
             }
-            this.captureSnapshot(true);
+            this.captureSnapshot(draft, { invalidated: true });
             throw error;
           } finally {
             clearPackageJsonCache();
@@ -738,8 +718,8 @@ export class DepsConflictResolver {
       this.preparing = false;
     }
     await waitForProjectPreparation(this.preparation);
-    await this.notifyInstallComplete();
-    this.assertResolved();
+    await this.notifyInstallComplete(prepared.rules);
+    this.assertResolved(this.published?.rules);
     if (this.initialized) this.logDiagnostics();
   }
 
@@ -785,18 +765,17 @@ export class DepsConflictResolver {
     return { result, packageLookups, peerProviderChecks: checks.length ? checks : undefined };
   }
 
-  private setAnalysis({ result, packageLookups, peerProviderChecks }: AnalyzedProject): void {
-    this.draft.analysis = result;
-    this.draft.packageLookups = packageLookups;
-    this.draft.peerProviderChecks = peerProviderChecks;
-  }
-
-  private publishWithoutInstallation(): void {
-    const mappings = this.draft.analysis!.aliasMappings;
-    this.setActiveAliasMappings(mappings.filter((mapping) => mapping.installSpec === ''));
+  private prepareWithoutInstallation(draft: ResolutionDraft): void {
+    const mappings = draft.analysis!.aliasMappings;
+    compileActiveMappings(
+      draft,
+      mappings.filter((mapping) => !mapping.installSpec),
+      this.options,
+      this.fileSystemCache,
+    );
     for (const mapping of mappings) {
       if (mapping.installSpec)
-        this.draft.installDiagnostics.push({
+        draft.installDiagnostics.push({
           code: 'ALIAS_NOT_INSTALLED',
           severity: 'error',
           packageName: mapping.originalName,
@@ -807,112 +786,31 @@ export class DepsConflictResolver {
   }
 
   private async installGeneration(
+    draft: ResolutionDraft,
     markChanged: () => void,
     registryClient: RegistryClient,
   ): Promise<void> {
-    const report: InstallReport = {
-      success: true,
-      installed: [],
-      reused: [],
-      failed: [],
-      errors: [],
-    };
-    this.draft.installation = report;
-    this.draft.installDiagnostics = [];
-    const blocked = new Set<string>();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const planned = this.draft.analysis!.aliasMappings;
-      if (planned.some((mapping) => mapping.installSpec)) {
-        currentDependencyInputs()?.invalidate();
-        markChanged();
-      }
-      let result: InstallReport;
-      try {
-        result = await this.metrics.measureAsync('install', () =>
-          this.installer!.installAliases(planned),
-        );
-      } catch (error) {
-        this.setActiveAliasMappings([]);
-        throw error;
-      }
-      report.success &&= result.success;
-      for (const key of ['installed', 'reused', 'failed', 'errors'] as const) {
-        report[key] = [...new Set([...report[key], ...result[key]])];
-      }
-      for (const aliasName of result.failed) {
-        blocked.add(aliasName);
-        this.draft.installDiagnostics.push({
-          code: 'ALIAS_INSTALL_FAILED',
-          severity: 'error',
-          packageName:
-            planned.find((mapping) => mapping.aliasName === aliasName)?.originalName ?? aliasName,
-          aliases: [aliasName],
-          message: 'Alias installation failed: ' + aliasName + '. ' + result.errors.join('; '),
-        });
-      }
-
-      const verified = this.filterCompletedMappings(planned, result);
-      const requiresReanalysis =
-        result.installed.length > 0 ||
-        result.failed.length > 0 ||
-        verified.some(({ installSpec }) => installSpec);
-      if (!requiresReanalysis) {
-        this.setActiveAliasMappings(verified, blocked);
-        return;
-      }
-
-      // Installation can reconcile the whole tree. Reusing a planned alias
-      // also changes the set of verified providers for scopes and diagnostics.
-      this.setAnalysis(
-        await this.analyzeCurrent({
-          offline: !result.success || this.options.offline,
-          preparedAliases: verified,
+    const { active, blocked } = await prepareAliases(draft, {
+      dependencies: this.options.dependencies,
+      markChanged,
+      install: (planned) =>
+        this.metrics.measureAsync('install', () => this.installer!.installAliases(planned)),
+      analyze: (success, preparedAliases) =>
+        this.analyzeCurrent({
+          offline: !success || this.options.offline,
+          preparedAliases,
           clearCache: false,
           registryClient,
         }),
-      );
-      const fresh = this.draft.analysis!.aliasMappings;
-      const pending = fresh.filter(
-        (mapping) => mapping.installSpec && !blocked.has(mapping.aliasName),
-      );
-      if (result.success && pending.length > 0 && attempt === 0) continue;
-      if (result.success && pending.length > 0) {
-        report.success = false;
-        const message =
-          'Dependency inputs changed during preparation; refusing to publish an unstable installation plan';
-        report.errors.push(message);
-        this.draft.installDiagnostics.push({
-          code: 'PROJECT_STATE_CHANGED',
-          severity: 'error',
-          packageName: this.options.dependencies.join(', '),
-          message,
-        });
-      }
-      // Preserve failed candidates for doctor/prepare reports, while keeping
-      // them out of runtime rules even if a failed install left files behind.
-      for (const mapping of planned) {
-        if (
-          blocked.has(mapping.aliasName) &&
-          !fresh.some((entry) => entry.aliasName === mapping.aliasName)
-        )
-          fresh.push(mapping);
-      }
-      const active = fresh.filter(
-        (mapping) => !mapping.installSpec && !blocked.has(mapping.aliasName),
-      );
-      if (report.success) {
-        // The rebuilt graph can verify an existing alias absent from the plan.
-        const reported = new Set([...report.installed, ...report.reused]);
-        for (const { aliasName } of active) {
-          if (!reported.has(aliasName)) report.reused.push(aliasName);
-        }
-      }
-      this.setActiveAliasMappings(active, blocked);
-      if (!report.success || pending.length === 0) return;
-    }
+    });
+    compileActiveMappings(draft, active, this.options, this.fileSystemCache, blocked);
   }
 
-  private observeSnapshot(): void {
+  private observeSnapshot(
+    draft: ResolutionDraft,
+    watch?: WatchCapture,
+    refreshWatch = false,
+  ): PublishedGeneration {
     // A refresh during preparation shares the warnings of the run that published this snapshot.
     this.observedPeerOverrideWarnings = peerOverrideWarningScope.getStore();
     this.initialReplanNeeded = false;
@@ -922,19 +820,20 @@ export class DepsConflictResolver {
       this.snapshotObserver = new WeakRef(this.observer);
       this.preparation!.observers.add(this.snapshotObserver);
     }
-    this.captureSnapshot();
+    return this.captureSnapshot(draft, { watch, refreshWatch });
   }
 
   private async refreshSnapshot(): Promise<void> {
     const current = this.published;
     if (!current) return;
-    this.watch.snapshot = undefined;
     if (current.invalidated) {
       this.published = { ...current, revision: this.preparation!.revision };
       return;
     }
     const generation = this.snapshotGeneration;
     let invalidated = false;
+    let draft = emptyDraft(current.rules.installation);
+    let evidence: GenerationEvidence | undefined;
     try {
       try {
         const analysis = await this.analyzeCurrent({
@@ -955,19 +854,19 @@ export class DepsConflictResolver {
               ' is installed';
           }
         }
-        this.draft = {
-          ...emptyDraft(),
-          installation: this.draft.installation,
-        };
-        this.setAnalysis(analysis);
-        this.setActiveAliasMappings(
+        setDraftAnalysis(draft, analysis);
+        compileActiveMappings(
+          draft,
           analysis.result.aliasMappings.filter((mapping) => !mapping.installSpec),
+          this.options,
+          this.fileSystemCache,
         );
-        const changed = current.signature !== this.describeSnapshot();
-        if (this.initialized && changed) {
+        evidence = this.inspectDraft(draft);
+        if (this.initialized && current.signature !== evidence.signature) {
           invalidated = true;
-          this.setActiveAliasMappings([]);
-          this.draft.installDiagnostics.push({
+          evidence = undefined;
+          compileActiveMappings(draft, [], this.options, this.fileSystemCache);
+          draft.installDiagnostics.push({
             code: 'PROJECT_STATE_CHANGED',
             severity: 'error',
             packageName: this.options.dependencies.join(', '),
@@ -979,105 +878,78 @@ export class DepsConflictResolver {
         if (generation !== this.snapshotGeneration) return;
         this.initialReplanNeeded = false;
         invalidated = true;
-        this.draft = { ...emptyDraft(), installation: this.draft.installation };
-        this.draft.installDiagnostics.push({
+        evidence = undefined;
+        draft = emptyDraft(current.rules.installation);
+        draft.installDiagnostics.push({
           code: 'PROJECT_STATE_CHANGED',
           severity: 'error',
           packageName: this.options.dependencies.join(', '),
           message: 'Cannot refresh dependency rules after another installation: ' + String(error),
         });
       }
-      this.captureSnapshot(invalidated);
-      if (this.watch.files) this.recordWatchFiles();
+      this.captureSnapshot(draft, { invalidated, evidence, refreshWatch: true });
     } finally {
       clearPackageJsonCache();
     }
   }
 
-  private describeSnapshot(providers = this.describeProviders()): string {
-    const mappings = this.draft.activeMappings
-      .map((mapping) => [
-        mapping.originalName,
-        mapping.aliasName,
-        mapping.resolvedVersion,
-        [...mapping.usedBy].sort(),
-        mapping.workspaceEntryNames ? [...mapping.workspaceEntryNames].sort() : null,
-        [...mapping.allDependents].sort(),
-        [...mapping.importerPaths].sort(),
-        mapping.excludedImporterPaths ? [...mapping.excludedImporterPaths].sort() : null,
-        [...new Set(this.options.includeRedirects[mapping.originalName])].sort(),
-        [...new Set(this.options.excludeRedirects[mapping.originalName])].sort(),
-      ])
-      .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
-    return createHash('sha256')
-      .update(JSON.stringify([mappings, providers, this.draft.peerProviderChecks]))
-      .digest('hex');
+  private inspectDraft(draft: ResolutionDraft): GenerationEvidence {
+    return this.metrics.measure('verify', () => inspectGeneration(draft, this.options));
   }
 
-  private describeProviders() {
-    return (this.draft.matcher?.getAliasPathMappings() ?? [])
-      .map((mapping) => {
-        const cachedPath = getCachedRealPath(mapping.path);
-        let path = cachedPath ?? mapping.path;
-        if (cachedPath === undefined) {
-          try {
-            path = observedRealpath(path);
-          } catch {
-            /* Missing providers are diagnosed by analysis. */
-          }
-        }
-        return [mapping.aliasName, path, readPackageJsonCached(path)] as const;
-      })
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  }
-
-  private captureSnapshot(invalidated = false): void {
-    const providers = this.metrics.measure('verify', () => this.describeProviders());
-    const versions = new Map(
-      providers.map(([name, path, manifest]) => [
-        name,
-        createHash('sha256')
-          .update(JSON.stringify([path, manifest]))
-          .digest('hex'),
-      ]),
-    );
-    const errors = this.generationDiagnostics().filter(
-      (diagnostic) => diagnostic.severity === 'error',
-    );
-    const { matcher, peerProviderChecks } = this.draft;
-    this.published = {
-      rules: { ...this.draft, installDiagnostics: [...this.draft.installDiagnostics] },
-      revision: this.preparation!.revision,
-      signature: this.describeSnapshot(providers),
-      providers: versions,
-      aliasVerifier:
-        this.options.strict && matcher && providers.length
-          ? createAliasProviderVerifier(
-              providers,
-              (path) => matcher.moduleRealPath(path),
-              (directory) => readPackageJsonCached(directory, this.fileSystemCache),
-            )
-          : undefined,
-      peerVerifier:
-        matcher && peerProviderChecks
-          ? createPeerProviderVerifier(
-              peerProviderChecks,
-              (path) => matcher.modulePaths(path),
-              (directory) => readPackageJsonCached(directory, this.fileSystemCache),
-            )
-          : undefined,
-      error: errors.length ? new ResolutionError(structuredClone(errors)) : null,
+  private captureSnapshot(
+    draft: ResolutionDraft,
+    {
+      watch,
+      refreshWatch = false,
+      invalidated = false,
+      evidence = this.inspectDraft(draft),
+    }: {
+      watch?: WatchCapture;
+      refreshWatch?: boolean;
+      invalidated?: boolean;
+      evidence?: GenerationEvidence;
+    },
+  ): PublishedGeneration {
+    const generation = publishGeneration(
+      draft,
+      evidence,
+      this.preparation!.revision,
+      this.options.strict ?? false,
+      this.fileSystemCache,
       invalidated,
-    };
+    );
+    const previous = this.watchedFiles();
+    const files =
+      watch || (refreshWatch && previous)
+        ? collectWatchFiles(
+            this.options.projectRoot,
+            this.preparation!.owner,
+            generation.rules.analysis,
+            this.options.dependencies,
+            generation.rules.activeMappings,
+            !!generation.error,
+            generation.rules.packageLookups?.paths,
+            previous,
+          )
+        : undefined;
+    const snapshot =
+      watch?.inputs?.reusable && watch.key !== undefined && watch.key === this.watchKey()
+        ? { key: watch.key, inputs: watch.inputs }
+        : undefined;
+    // Publish the observations together with the analysis and matcher that used them.
+    this.analysisCandidate = null;
+    this.recoveryWatchFiles = files ? undefined : previous;
+    return (this.published = { ...generation, watch: files && { files, snapshot } });
   }
 
-  private async notifyInstallComplete(): Promise<void> {
+  private async notifyInstallComplete({
+    analysis,
+    installation,
+  }: Readonly<ResolutionDraft>): Promise<void> {
     const hook = this.hooks.onInstallComplete;
-    if (!this.draft.installation || !hook) return;
-    const completed = this.filterCompletedMappings(
-      this.draft.analysis!.aliasMappings,
-      this.draft.installation,
-    );
+    if (!installation || !analysis || !hook) return;
+    const completed = completedMappings(analysis.aliasMappings, installation);
     await this.runPreparationHook(() => hook.call(this.hooks, structuredClone(completed)));
     // A hook can queue more preparation work while the lock is released.
     await waitForProjectPreparation(this.preparation!);
@@ -1140,7 +1012,7 @@ export class DepsConflictResolver {
   }
 
   private logDiagnostics(): void {
-    const diagnostics = this.generationDiagnostics(this.visibleRules());
+    const diagnostics = this.visibleDiagnostics();
     const unresolved = diagnostics.filter(({ severity }) => severity === 'error');
     if (unresolved.length > 0) {
       logger.debug('Unresolved dependency diagnostics:', unresolved);
@@ -1164,90 +1036,6 @@ export class DepsConflictResolver {
       }
     }
     for (const warning of warnings) logger.warn(warning);
-  }
-
-  private filterCompletedMappings(
-    aliasMappings: readonly PlannedAliasMapping[],
-    { installed, reused, failed }: InstallReport,
-  ): PlannedAliasMapping[] {
-    const failedAliases = new Set(failed);
-    const successfulAliases = new Set([...installed, ...reused]);
-    return aliasMappings.filter(
-      (mapping) =>
-        successfulAliases.has(mapping.aliasName) && !failedAliases.has(mapping.aliasName),
-    );
-  }
-
-  /**
-   * Publish a new active mapping set while keeping the complete analysis
-   * result available for diagnostics.
-   */
-  private setActiveAliasMappings(
-    mappings: readonly PlannedAliasMapping[],
-    blockedAliasNames: Iterable<string> = [],
-  ): void {
-    if (!this.draft.analysis) {
-      return;
-    }
-
-    const activeAliasNames = new Set(mappings.map((mapping) => mapping.aliasName));
-    const inactiveAliasNames = new Set(blockedAliasNames);
-    for (const mapping of this.draft.analysis.aliasMappings) {
-      if (!activeAliasNames.has(mapping.aliasName)) {
-        inactiveAliasNames.add(mapping.aliasName);
-      }
-    }
-
-    const activeMappings = mappings.map((mapping) => {
-      if (inactiveAliasNames.size === 0) {
-        return mapping;
-      }
-
-      const blockedPaths = new Set(
-        Object.entries(mapping.peerImporterPaths ?? {})
-          .filter(([aliasName]) => inactiveAliasNames.has(aliasName))
-          .flatMap(([, paths]) => paths),
-      );
-      return {
-        ...mapping,
-        peerImporterPaths: Object.fromEntries(
-          Object.entries(mapping.peerImporterPaths ?? {}).filter(
-            ([aliasName]) => !inactiveAliasNames.has(aliasName),
-          ),
-        ),
-        importerPaths: mapping.importerPaths.filter(
-          (importerPath) =>
-            !blockedPaths.has(importerPath) &&
-            ![...inactiveAliasNames].some((aliasName) =>
-              this.isAliasPackagePath(importerPath, aliasName),
-            ),
-        ),
-      };
-    });
-
-    this.draft.activeMappings = activeMappings;
-    // A writer can refresh another resolver. Compile into an unpublished
-    // matcher so the previous generation keeps its complete set of rules.
-    if (!this.draft.matcher || this.draft.matcher === this.published?.rules.matcher) {
-      this.draft.matcher = createAliasManager(this.options, this.fileSystemCache);
-    }
-    this.draft.matcher.initFromMappings(activeMappings);
-  }
-
-  /**
-   * Check whether an importer path belongs to an alias package directory.
-   * Package paths can be nested under pnpm's virtual store, so matching the
-   * `node_modules/<alias>` segment is more reliable than checking a basename.
-   */
-  private isAliasPackagePath(importerPath: string, aliasName: string): boolean {
-    const normalizedPath = importerPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    const marker = `node_modules/${aliasName}`;
-    return (
-      normalizedPath === marker ||
-      normalizedPath.startsWith(`${marker}/`) ||
-      normalizedPath.endsWith(`/${marker}`) ||
-      normalizedPath.includes(`/${marker}/`)
-    );
   }
 
   /**
@@ -1298,33 +1086,13 @@ export class DepsConflictResolver {
    * 获取分析结果
    */
   getAnalysisResult(): AnalysisResult | null {
-    return structuredClone(this.visibleRules().analysis);
+    return structuredClone(this.published ? this.published.rules.analysis : this.analysisCandidate);
   }
 
-  private visibleRules(): Readonly<ResolutionDraft> {
-    return this.initialized && this.published ? this.published.rules : this.draft;
-  }
-
-  private generationDiagnostics(
-    rules: Readonly<ResolutionDraft> = this.draft,
-  ): ResolverDiagnostic[] {
-    const analysis = rules.analysis?.diagnostics ?? [];
-    const runtime = rules.matcher?.getDiagnostics?.() ?? [];
-    if (runtime.length === 0) return [...analysis, ...rules.installDiagnostics];
-
-    // Keep the initialization diagnostic with its configured requesters when
-    // an actual import encounters the same set of rules at the same path.
-    const knownAmbiguities = new Set(
-      analysis.filter(({ code }) => code === 'AMBIGUOUS_IMPORTER').map(importerAmbiguityKey),
-    );
-    return [
-      ...analysis,
-      ...rules.installDiagnostics,
-      ...runtime.filter(
-        (entry) =>
-          entry.code !== 'AMBIGUOUS_IMPORTER' || !knownAmbiguities.has(importerAmbiguityKey(entry)),
-      ),
-    ];
+  private visibleDiagnostics(): ResolverDiagnostic[] {
+    return this.published
+      ? generationDiagnostics(this.published.rules)
+      : (this.analysisCandidate?.diagnostics ?? []);
   }
 
   /** Inspect unresolved conditions without parsing logs. */
@@ -1340,16 +1108,19 @@ export class DepsConflictResolver {
             },
           ]
         : []),
-      ...this.generationDiagnostics(this.visibleRules()),
+      ...this.visibleDiagnostics(),
     ]);
   }
 
-  private assertResolved(installation: InstallReport | null = this.draft.installation): void {
-    if (!this.options.strict) return;
-    const diagnostics = this.generationDiagnostics();
+  private assertResolved(
+    draft: Readonly<ResolutionDraft> | undefined,
+    installation: InstallReport | null = draft?.installation ?? null,
+  ): void {
+    if (!this.options.strict || !draft) return;
+    const diagnostics = generationDiagnostics(draft);
     if (!diagnostics.some(({ severity }) => severity === 'error')) return;
     const preparation = structuredClone({
-      aliases: this.draft.analysis?.aliasMappings ?? [],
+      aliases: draft.analysis?.aliasMappings ?? [],
       diagnostics,
       installation,
     });
@@ -1386,7 +1157,7 @@ export class DepsConflictResolver {
   }
 
   getInstallResult(): InstallReport | null {
-    const { installation } = this.visibleRules();
+    const installation = this.published?.rules.installation ?? null;
     return (
       installation && {
         ...installation,
