@@ -283,10 +283,6 @@ export class PackageInstaller {
    * 执行安装命令
    */
   private async runInstall(packages: string[]): Promise<{ success: boolean; errors: string[] }> {
-    if (packages.length === 0) {
-      return { success: true, errors: [] };
-    }
-
     this.onInstall?.();
     const runResult = await this.packageManager.install(packages);
 

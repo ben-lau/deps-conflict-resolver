@@ -63,13 +63,13 @@ describe('Webpack Plugin', () => {
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          needsAlias: true,
+          importerPaths: ['/test/node_modules/some-package'],
           installSpec: 'aliased-vue@npm:vue@2.7.0',
         },
       ],
       missingFirstLevelPeers: [],
       peerConflicts: [],
-      packages: {},
+      analyzedDependencies: new Map(),
     };
 
     const mockAliasPathMappings = [

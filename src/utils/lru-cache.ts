@@ -17,37 +17,10 @@ export interface LruCacheOptions {
 
 export class LruCache<K, V> {
   private map = new Map<K, V>();
-  private maxEntries: number;
+  private readonly maxEntries: number;
 
   constructor(options: LruCacheOptions) {
     this.maxEntries = options.maxEntries;
-  }
-
-  /**
-   * 当前缓存条目数
-   */
-  get size(): number {
-    return this.map.size;
-  }
-
-  /**
-   * 获取最大条目数
-   */
-  getMaxEntries(): number {
-    return this.maxEntries;
-  }
-
-  /**
-   * 动态调整最大条目数
-   * - 调小会立即触发淘汰
-   */
-  setMaxEntries(maxEntries: number): void {
-    this.maxEntries = maxEntries;
-    if (this.maxEntries <= 0) {
-      this.map.clear();
-      return;
-    }
-    this.trim();
   }
 
   clear(): void {
@@ -99,7 +72,6 @@ export class LruCache<K, V> {
   }
 
   private trim(): void {
-    if (this.maxEntries <= 0) return;
     while (this.map.size > this.maxEntries) {
       const iter = this.map.keys().next();
       if (iter.done) break;
