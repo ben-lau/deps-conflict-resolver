@@ -115,7 +115,17 @@ function workspaceFixture(): string {
     ['vue-router', 'vue-router', '4.5.0'],
     ['router3', 'vue-router', '3.6.5'],
   ]) {
-    entry(join(appModules, key!), { name, version }, `export const version = '${version}';`);
+    const manifest = { name, version };
+    const versionExport = `export const version = '${version}';`;
+    if (name === 'vue-router') {
+      entry(
+        join(appModules, key!),
+        { ...manifest, peerDependencies: { vue: key === 'router3' ? '^2' : '^3' } },
+        versionExport + ' export { version as linkedVue } from "vue";',
+      );
+    } else {
+      entry(join(appModules, key!), manifest, versionExport);
+    }
   }
   for (const owner of ['app', 'shared-ui', 'modern-ui']) {
     const modern = owner === 'modern-ui';
@@ -146,7 +156,7 @@ function workspaceFixture(): string {
     entry(
       join(core, 'legacy-core'),
       { name: 'legacy-core', version: '1.0.0' },
-      'import { version as vue } from "vue"; import { version as router } from "vue-router"; export const versions = [vue, router];',
+      'import { version as vue } from "vue"; import { version as router, linkedVue } from "vue-router"; export const versions = [vue, router, linkedVue];',
     );
     symlinkSync(join(core, 'legacy-core'), join(modules, 'legacy-core'), 'junction');
     for (const peer of ['vue', 'vue-router']) {
@@ -543,17 +553,49 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
     await expect(bundle(fixture(false, '/private.js'), tool)).rejects.toThrow();
   });
 
-  it('redirects each configured instance used by the host and its workspace packages', async () => {
+  it('isolates linked workspace instances and redirects the installed router alias to its peer', async () => {
     expect(await bundle(workspaceFixture(), tool)).toEqual({
-      direct: ['2.7.16', '3.6.5'],
-      shared: ['2.7.16', '3.6.5'],
-      modern: ['3.5.0', '4.5.0'],
+      direct: ['2.7.16', '3.6.5', '2.7.16'],
+      shared: ['2.7.16', '3.6.5', '2.7.16'],
+      modern: ['3.5.0', '4.5.0', '3.5.0'],
       host: '3.5.0',
     });
   });
 
+  it('applies explicit include and exclude names outside the physical scope', async () => {
+    const app = fixture(false, '');
+    for (const name of ['manual-entry', '@sample/blocked']) {
+      const directory = join(app, 'node_modules', name);
+      json(directory, { name, version: '1.0.0', type: 'module', main: './index.js' });
+      writeFileSync(join(directory, 'index.js'), 'export { version } from "vue/feature";');
+    }
+    writeFileSync(
+      join(app, 'entry.mjs'),
+      [
+        'import { version as legacy } from "legacy";',
+        'import { version as manual } from "manual-entry";',
+        'import { version as blocked } from "@sample/blocked";',
+        'import { version as host } from "vue";',
+        'export const version = { legacy, manual, blocked, host };',
+      ].join('\n'),
+    );
+    writeFileSync(join(app, 'entry.cjs'), 'module.exports = require("./entry.mjs").version;');
+
+    expect(
+      await bundle(app, tool, {
+        includeRedirects: { vue: ['manual-entry', '@sample/blocked'] },
+        excludeRedirects: { vue: ['@sample/blocked'] },
+      }),
+    ).toEqual({
+      legacy: '2.7.16-import',
+      manual: '2.7.16-feature-import',
+      blocked: '3.0.0-feature-import',
+      host: '3.0.0-import',
+    });
+  });
+
   it.each(['peerDependencies', 'optionalDependencies'] as const)(
-    'keeps host-compatible descendants with %s on the host runtime',
+    'prunes nested descendants with host-compatible %s and isolates same-named importers',
     async (declaration) => {
       const app = realpathSync(mkdtempSync(join(tmpdir(), 'deps-host-descendant-')));
       roots.push(app);
@@ -562,6 +604,9 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
         dependencies: { legacy: '1.0.0', vue: '3.5.0', vue2: 'npm:vue@2.6.14' },
       });
       const modules = join(app, 'node_modules');
+      const legacy = join(modules, 'legacy');
+      const legacyModules = join(legacy, 'node_modules');
+      const icons = join(legacyModules, 'modern-icons');
       const writePkg = (directory: string, manifest: object, code: string) => {
         json(directory, { type: 'module', main: './index.js', ...manifest });
         writeFileSync(join(directory, 'index.js'), code);
@@ -576,30 +621,32 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
         { name: 'vue', version: '2.6.14' },
         'export const v = "2.6.14";',
       );
+      for (const directory of [legacyModules, join(icons, 'node_modules')]) {
+        writePkg(
+          join(directory, 'shared-helper'),
+          { name: 'shared-helper', version: '1.0.0' },
+          'export { v as helper } from "vue";',
+        );
+      }
       writePkg(
-        join(modules, 'modern-helper'),
-        { name: 'modern-helper', version: '1.0.0' },
-        'import { v } from "vue"; export const helper = v;',
-      );
-      writePkg(
-        join(modules, 'modern-icons'),
+        icons,
         {
           name: 'modern-icons',
           version: '1.0.0',
-          dependencies: { 'modern-helper': '1.0.0' },
+          dependencies: { 'shared-helper': '1.0.0' },
           [declaration]: { vue: '3.x' },
         },
-        'import { v } from "vue"; import { helper } from "modern-helper"; export const icons = [v, helper];',
+        'import { v } from "vue"; import { helper } from "shared-helper"; export const icons = [v, helper];',
       );
       writePkg(
-        join(modules, 'legacy'),
+        legacy,
         {
           name: 'legacy',
           version: '1.0.0',
-          dependencies: { 'modern-icons': '1.0.0' },
+          dependencies: { 'modern-icons': '1.0.0', 'shared-helper': '1.0.0' },
           peerDependencies: { vue: '^2.0.0' },
         },
-        'import { v } from "vue"; import { icons } from "modern-icons"; export const result = { legacy: v, icons };',
+        'import { v } from "vue"; import { icons } from "modern-icons"; import { helper } from "shared-helper"; export const result = { legacy: v, icons, helper };',
       );
       writeFileSync(
         join(app, 'entry.mjs'),
@@ -610,6 +657,7 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
       expect(await bundle(app, tool)).toEqual({
         legacy: '2.6.14',
         icons: ['3.5.0', '3.5.0'],
+        helper: '2.6.14',
         host: '3.5.0',
       });
     },
@@ -749,9 +797,9 @@ it('prebundles separate workspace instances with their matching peer providers',
   );
   const { optimized } = await optimizeDeps(config, true);
   for (const [name, expected] of [
-    ['legacy', ['2.7.16', '3.6.5']],
-    ['shared-ui > legacy', ['2.7.16', '3.6.5']],
-    ['modern-ui > legacy', ['3.5.0', '4.5.0']],
+    ['legacy', ['2.7.16', '3.6.5', '2.7.16']],
+    ['shared-ui > legacy', ['2.7.16', '3.6.5', '2.7.16']],
+    ['modern-ui > legacy', ['3.5.0', '4.5.0', '3.5.0']],
   ] as const) {
     const module = await import(pathToFileURL(optimized[name]!.file).href);
     expect(module.versions).toEqual(expected);

@@ -1,4 +1,4 @@
-import type { AliasMapping, DependencyPath, PeerConflict } from '../types';
+import type { AliasMapping, AnalysisResult, DependencyPath, PeerConflict } from '../types';
 
 /** An entry peer request resolved to a package directory in the installed graph. */
 export interface PhysicalPeerRequest extends DependencyPath {
@@ -12,4 +12,9 @@ export interface PhysicalPeerConflict extends PeerConflict {
 
 export interface PlannedAliasMapping extends AliasMapping {
   importerPaths: string[];
+}
+
+export interface PlannedAnalysisResult extends AnalysisResult {
+  peerConflicts: PhysicalPeerConflict[];
+  aliasMappings: PlannedAliasMapping[];
 }

@@ -34,17 +34,13 @@ export interface AliasMapping {
   workspaceEntryNames?: string[];
 
   /**
-   * 所有需要重定向的依赖包名列表
-   * 包含 usedBy 中包的所有运行时子依赖（dependencies + peerDependencies 递归）
-   * 用于判断某个 importer 是否需要重定向到别名版本
-   * 注意：冲突包自身（如 vue、vue-router）已在收集时被排除，避免主工程引用被误重定向
+   * 分析结果中的重定向范围包名，包含 usedBy 中包的运行时子依赖
+   * （递归收集 dependencies 和 peerDependencies）。收集时排除冲突包自身。
    */
   allDependents: string[];
 
   /**
    * Normalized installed package directories whose importers use this alias.
-   * When present, runtime matching is scoped to these package instances and
-   * does not fall back to the legacy name-only `allDependents` rule.
    */
   importerPaths?: string[];
 
