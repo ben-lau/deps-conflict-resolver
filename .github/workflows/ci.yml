@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -167,8 +168,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm docs:build
-      - uses: actions/upload-pages-artifact@v5
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Upload verified site
+        uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         with:
           path: site/.vitepress/dist
 
@@ -188,7 +190,7 @@ jobs:
 
   deploy-docs:
     needs: checks
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -198,7 +200,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     concurrency:
-      group: github-pages
+      group: pages
       cancel-in-progress: false
     steps:
       - name: Skip superseded builds
@@ -207,12 +209,20 @@ jobs:
         with:
           script: |
             const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' })
-            return data.commit.sha === context.sha
+            if (data.commit.sha !== context.sha) {
+              core.notice('Newer commit on main. Skipping this Pages deployment.')
+              return false
+            }
+            return true
+      - name: Check GitHub Pages configuration
+        if: steps.current.outputs.result == 'true'
+        uses: actions/configure-pages@v6
       - uses: actions/deploy-pages@v5
         id: deployment
         if: steps.current.outputs.result == 'true'
 
   preview:
+    if: github.event_name != 'workflow_dispatch'
     needs: checks
     permissions:
       contents: read
