@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.4...v1.8.0) (2027-03-31)
+
+
+### Features
+
+* **core:** recognize peers from verified private installations ([86e085d](https://github.com/ben-lau/deps-conflict-resolver/commit/86e085df080ad03184703f6b0212f8b6bb3e6aa6))
+
+
+### Bug Fixes
+
+* **vite:** verify optimized peer sources in strict development ([eb22854](https://github.com/ben-lau/deps-conflict-resolver/commit/eb2285489d67111319a31c761fa62c41e6339613))
+
 ## [1.7.4](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.3...v1.7.4) (2027-03-29)
 
 
