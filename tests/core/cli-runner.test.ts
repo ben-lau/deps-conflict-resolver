@@ -73,6 +73,32 @@ describe('doctor and prepare commands', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['missing', 'file', 'config'] as const)(
+    'rejects an explicit %s project directory before preparing the parent',
+    async (kind) => {
+      const lockfile = join(root, 'package-lock.json');
+      writeFileSync(lockfile, '{"lockfileVersion":3}');
+      writeAlias();
+      const install = vi.fn();
+      vi.spyOn(packageManager, 'createPackageManagerAdapter').mockReturnValue({ install });
+      const files = ['package.json', 'package-lock.json'].map((file) => join(root, file));
+      const before = files.map((file) => readFileSync(file, 'utf8'));
+      const invalidRoot = join(root, kind === 'file' ? 'package.json' : 'misspelled');
+      const config = join(root, 'resolver.json');
+      writeFileSync(config, JSON.stringify({ projectRoot: invalidRoot }));
+      const location = kind === 'config' ? ['--config', config] : ['--root', invalidRoot];
+
+      expect(await runCli(['prepare', 'legacy', '--strict', '--json', ...location], output)).toBe(
+        1,
+      );
+      expect(JSON.parse(stdout)).toMatchObject({
+        error: expect.stringContaining(invalidRoot),
+      });
+      expect(install).not.toHaveBeenCalled();
+      expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
+    },
+  );
+
   it('emits clean JSON, discovers runtime dependencies, and leaves files unchanged', async () => {
     writeAlias();
     const fetch = vi.spyOn(globalThis, 'fetch');

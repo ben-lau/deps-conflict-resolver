@@ -1,5 +1,5 @@
 import { extname, resolve } from 'node:path';
-import { writeFile } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { DepsConflictResolver, getResolverBuild } from './resolver';
 import { findPackagePath, findProjectRoot, readPackageJsonCached } from '../utils/fs';
 import { LogLevel, withLogLevel } from '../utils/logger';
@@ -98,9 +98,17 @@ export async function runCli(
       packages.push(arg);
     }
     const options = { ...(configFile ? await loadCliConfig(configFile) : {}), ...overrides };
-    const root = options.projectRoot ?? process.cwd();
-    const projectRoot = findProjectRoot(resolve(root));
-    if (!projectRoot) throw new Error('Could not find package.json from ' + root);
+    const directory = resolve(options.projectRoot ?? process.cwd());
+    if (options.projectRoot !== undefined) {
+      const metadata = await stat(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        return undefined;
+      });
+      if (!metadata?.isDirectory())
+        throw new Error('Project directory does not exist or is not a directory: ' + directory);
+    }
+    const projectRoot = findProjectRoot(directory);
+    if (!projectRoot) throw new Error('Could not find package.json from ' + directory);
     const manifest = readPackageJsonCached(projectRoot);
     if (!manifest) throw new Error('Could not read package.json at ' + projectRoot);
     const selectedPackages = packages.length > 0 ? packages : options.dependencies;
