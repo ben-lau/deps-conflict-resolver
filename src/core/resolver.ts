@@ -1046,7 +1046,7 @@ export class DepsConflictResolver {
       );
     }
 
-    const warnings = new Set<string>();
+    const warnings = new Map<string, Set<string>>();
     for (const diagnostic of diagnostics) {
       if (
         diagnostic.severity === 'warning' &&
@@ -1055,10 +1055,20 @@ export class DepsConflictResolver {
           diagnostic.code === 'ALIAS_PEER_UNSATISFIED' ||
           diagnostic.code === 'TRANSITIVE_PEER_CONFLICT')
       ) {
-        warnings.add(`[${diagnostic.code}] ${diagnostic.message}`);
+        const key = diagnostic.code + '\0' + diagnostic.packageName;
+        const messages = warnings.get(key) ?? new Set<string>();
+        messages.add(`[${diagnostic.code}] ${diagnostic.message}`);
+        warnings.set(key, messages);
       }
     }
-    for (const warning of warnings) logger.warn(warning);
+    for (const messages of warnings.values()) {
+      const [first] = messages;
+      if (messages.size > 1) {
+        logger.warn(`${first} (${messages.size} observations. Run doctor for details.)`);
+      } else {
+        logger.warn(first);
+      }
+    }
   }
 
   /**

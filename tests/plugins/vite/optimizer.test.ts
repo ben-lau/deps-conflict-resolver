@@ -44,6 +44,32 @@ afterEach(() => {
 });
 
 describe('optimizer adapters', () => {
+  it('reports the esbuild run separately from plugin callbacks and redirects', async () => {
+    const { root, resolver, importer } = await fixture();
+    const entry = join(root, 'entry.js');
+    writeFileSync(importer, 'import "vue";');
+    writeFileSync(entry, 'import "legacy"; import "vue";');
+    const reportRun = vi.fn();
+    const optimized = createOptimizerOptions(resolver, root, '7.3.5', {
+      filterRequests: true,
+      reportRun,
+    });
+    await build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      plugins: optimized.esbuildOptions!.plugins,
+    });
+
+    expect(reportRun).toHaveBeenCalledExactlyOnceWith({
+      engine: 'esbuild',
+      fingerprint: expect.any(String),
+      milliseconds: expect.any(Number),
+      resolveCallbacks: 2,
+      redirects: 1,
+    });
+  });
+
   it('guards an esbuild pre-bundle even when no imports need resolving by the plugin', async () => {
     const { root, resolver } = await fixture();
     const entry = join(root, 'entry.js');

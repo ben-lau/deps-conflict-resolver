@@ -233,6 +233,27 @@ describe('peer requests with an npm alias target', () => {
 });
 
 describe('diagnostics and deterministic offline operation', () => {
+  it('summarizes related startup warnings without discarding consumer diagnostics', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', runtime: '3.0.0' } });
+    pkg(root, 'legacy', { dependencies: { first: '1.0.0', second: '1.0.0' } });
+    for (const name of ['first', 'second']) {
+      pkg(root, name, { peerDependencies: { runtime: '^2' } });
+    }
+    pkg(root, 'runtime', { version: '3.0.0' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const resolver = await createResolver({ ...baseOptions(root), offline: true });
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.stringContaining('2 observations. Run doctor for details.'),
+    );
+    expect(resolver.getDiagnostics()).toEqual([
+      expect.objectContaining({ code: 'TRANSITIVE_PEER_CONFLICT', requestedBy: ['legacy>first'] }),
+      expect.objectContaining({ code: 'TRANSITIVE_PEER_CONFLICT', requestedBy: ['legacy>second'] }),
+    ]);
+  });
+
   function vueProject(withAlias = true) {
     const root = project({
       dependencies: {

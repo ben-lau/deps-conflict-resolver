@@ -55,7 +55,33 @@ interface OptimizerResolveOptions {
   hookKey?: string;
   ssrExternal?: SsrExternalPolicy;
   guardChanges?: boolean;
-  reportRun?: (engine: 'esbuild' | 'rolldown', key: string, milliseconds: number) => void;
+  reportRun?: (summary: OptimizerRunSummary) => void;
+}
+
+export interface OptimizerRunSummary {
+  engine: 'esbuild' | 'rolldown';
+  fingerprint: string;
+  milliseconds: number;
+  resolveCallbacks: number;
+  redirects: number;
+}
+
+function startOptimizerRun() {
+  return { started: performance.now(), resolveCallbacks: 0, redirects: 0 };
+}
+
+function finishOptimizerRun(
+  engine: OptimizerRunSummary['engine'],
+  fingerprint: string,
+  { started, resolveCallbacks, redirects }: ReturnType<typeof startOptimizerRun>,
+): OptimizerRunSummary {
+  return {
+    engine,
+    fingerprint,
+    milliseconds: performance.now() - started,
+    resolveCallbacks,
+    redirects,
+  };
 }
 
 export function aliasRequestFilter(
@@ -129,21 +155,23 @@ function esbuildPlugin(
   return {
     name: 'deps-conflict-resolver-esbuild-' + fingerprint,
     setup(build) {
+      let timing: ReturnType<typeof startOptimizerRun> | undefined;
       if (guardChanges || reportRun) {
         let verify: (() => void) | undefined;
-        let start = 0;
         build.onStart(() => {
-          start = performance.now();
+          timing = reportRun && startOptimizerRun();
           verify = guardChanges ? getResolverBuild(resolver).guardGeneration() : undefined;
         });
         build.onEnd(() => {
-          reportRun?.('esbuild', fingerprint, performance.now() - start);
+          if (timing) reportRun?.(finishOptimizerRun('esbuild', fingerprint, timing));
           verify?.();
         });
       }
       build.onResolve({ filter }, (args) => {
         if (args.pluginData === resolvingRedirect) return null;
+        if (timing) timing.resolveCallbacks++;
         const redirected = resolveOptimizerRequest(resolver, args.path, args.importer);
+        if (timing && redirected?.target) timing.redirects++;
         const verifyPeer = getResolverBuild(resolver).peerProviderCheck(args.path, args.importer);
         const verifyAlias = redirected?.verify;
         if (!redirected?.target && !verifyPeer) return null;
@@ -178,17 +206,17 @@ function rolldownPlugin(
   { guardChanges, reportRun }: OptimizerResolveOptions,
 ): Plugin {
   let verify: (() => void) | undefined;
-  let start = 0;
+  let timing: ReturnType<typeof startOptimizerRun> | undefined;
   return {
     name: 'deps-conflict-resolver-rolldown-' + fingerprint,
     ...((guardChanges === true || reportRun !== undefined) &&
       ({
         buildStart() {
-          start = performance.now();
+          timing = reportRun && startOptimizerRun();
           verify = guardChanges ? getResolverBuild(resolver).guardGeneration() : undefined;
         },
         buildEnd(error) {
-          reportRun?.('rolldown', fingerprint, performance.now() - start);
+          if (timing) reportRun?.(finishOptimizerRun('rolldown', fingerprint, timing));
           if (!error) verify?.();
         },
         generateBundle() {
@@ -199,7 +227,9 @@ function rolldownPlugin(
       filter: { id: filter },
       handler(source, importer, resolveOptions) {
         if (!filter.test(source)) return null;
+        if (timing) timing.resolveCallbacks++;
         const redirected = resolveOptimizerRequest(resolver, source, importer);
+        if (timing && redirected?.target) timing.redirects++;
         const verifyPeer = getResolverBuild(resolver).peerProviderCheck(source, importer);
         if (!redirected?.target && !verifyPeer) return null;
         const origin =

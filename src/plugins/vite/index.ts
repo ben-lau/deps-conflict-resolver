@@ -24,6 +24,7 @@ import {
   createOptimizerOptions,
   peerProviderSource,
   verifyResolvedAlias,
+  type OptimizerRunSummary,
   type SsrExternalPolicy,
 } from './optimizer';
 import { createSsrExternalPolicy } from './ssr-external';
@@ -253,9 +254,15 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       guardChanges: Boolean(resolverOptions.strict),
       reportRun:
         options.debug && (config.logLevel ?? 'info') === 'info'
-          ? (engine: string, key: string, milliseconds: number) => {
+          ? ({
+              engine,
+              fingerprint,
+              milliseconds,
+              resolveCallbacks,
+              redirects,
+            }: OptimizerRunSummary) => {
               config.logger.info(
-                `[${PLUGIN_NAME}] [DEBUG] Pre-bundle ${engine} ran in ${milliseconds.toFixed(1)}ms (key ${key})`,
+                `[${PLUGIN_NAME}] [DEBUG] Vite dependency optimizer (${engine}) took ${milliseconds.toFixed(1)} ms. Plugin resolve callbacks ${resolveCallbacks}, redirects ${redirects} (rule fingerprint ${fingerprint}).`,
               );
             }
           : undefined,
