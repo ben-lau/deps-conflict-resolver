@@ -31,7 +31,7 @@ export async function prepareAliases(
   const blocked = new Set<string>();
   for (let corrective = false; ; corrective = true) {
     const planned = draft.analysis!.aliasMappings;
-    if (planned.some((mapping) => mapping.installSpec)) {
+    if (planned.some(({ selection }) => selection.kind === 'install')) {
       currentDependencyInputs()?.invalidate();
       markChanged();
     }
@@ -56,7 +56,7 @@ export async function prepareAliases(
     const requiresReanalysis =
       result.installed.length > 0 ||
       result.failed.length > 0 ||
-      verified.some(({ installSpec }) => installSpec);
+      verified.some(({ selection }) => selection.kind === 'install');
     if (!requiresReanalysis) return { active: verified, blocked };
 
     // Installation can reconcile the whole tree. Reusing a planned alias
@@ -64,7 +64,7 @@ export async function prepareAliases(
     setDraftAnalysis(draft, await analyze(result.success, verified));
     const fresh = draft.analysis!.aliasMappings;
     const pending = fresh.filter(
-      (mapping) => mapping.installSpec && !blocked.has(mapping.aliasName),
+      ({ selection, aliasName }) => selection.kind === 'install' && !blocked.has(aliasName),
     );
     if (result.success && pending.length > 0) {
       if (!corrective) continue;
@@ -89,7 +89,7 @@ export async function prepareAliases(
         fresh.push(mapping);
     }
     const active = fresh.filter(
-      (mapping) => !mapping.installSpec && !blocked.has(mapping.aliasName),
+      ({ selection, aliasName }) => selection.kind === 'verified' && !blocked.has(aliasName),
     );
     if (report.success) {
       // The rebuilt graph can verify an existing alias absent from the plan.

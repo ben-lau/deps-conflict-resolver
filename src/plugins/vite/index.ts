@@ -1,17 +1,13 @@
 import type { Alias, Plugin, UserConfig, ResolvedConfig } from 'vite';
 import { randomUUID } from 'node:crypto';
-import type {
-  AnalysisResult,
-  PluginConfig,
-  PluginHooks,
-  AliasPathMapping,
-} from '../../types/index';
+import type { PluginConfig, PluginHooks, AliasPathMapping } from '../../types/index';
 import {
   assertSupportedOptions,
-  DepsConflictResolver,
+  createPreparationResolver,
   getResolverBuild,
+  type DepsConflictResolver,
 } from '../../core/resolver';
-import type { AliasScopeRequests } from '../../core/planning-types';
+import type { AliasScopeRequests, PlannedAnalysisResult } from '../../core/planning-types';
 import {
   changedPackageLookup,
   type PackageLookupChange,
@@ -66,7 +62,7 @@ interface BuildWatch {
   removed: Set<string>;
   providers: Map<object, InstalledProviderWatch>;
   verifySsrPolicy?: (
-    analysis: AnalysisResult | null,
+    analysis: PlannedAnalysisResult | null,
     scopeRequests: AliasScopeRequests | undefined,
     fingerprint: string,
   ) => void;
@@ -360,30 +356,30 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           return hooks.onInstallComplete?.bind(hooks);
         },
       };
-      const active = new DepsConflictResolver(
+      const watchBuild =
+        config.command === 'build' &&
+        (Boolean(config.build?.watch) ||
+          Object.values(config.environments ?? {}).some((environment) => environment.build?.watch));
+      const includeHost =
+        config.command === 'serve' || Boolean(config.build?.ssr || config.environments?.ssr);
+      const active = createPreparationResolver(
         {
           ...resolverOptions,
           // The scoped host logger owns debug output for this preparation.
           debug: false,
           projectRoot: resolverOptions.projectRoot ?? config.root,
         },
+        {
+          includeNameProjection: false,
+          deferPeerProviderChecks: true,
+          trackPackageLookups: watchBuild || (config.command === 'build' && resolverOptions.strict),
+          scopeRequests:
+            ssr === 'auto' && !config.isWorker ? (includeHost ? 'host' : 'graph') : undefined,
+        },
         resolverHooks,
       );
       resolver = active;
       const build = getResolverBuild(active);
-      build.omitNameProjection();
-      build.deferPeerProviderChecks();
-      if (ssr === 'auto' && !config.isWorker) {
-        build.trackScopeRequests(
-          config.command === 'serve' || Boolean(config.build?.ssr || config.environments?.ssr),
-        );
-      }
-      const watchBuild =
-        config.command === 'build' &&
-        (Boolean(config.build?.watch) ||
-          Object.values(config.environments ?? {}).some((environment) => environment.build?.watch));
-      if (watchBuild || (config.command === 'build' && resolverOptions.strict))
-        build.trackPackageLookups();
       if (watchBuild) {
         await withViteLogger(config, Boolean(options.debug), () => build.refreshForWatch({}));
         const files = build.snapshot().watchFiles?.providerFiles;

@@ -1,4 +1,4 @@
-import type { AliasMapping, ResolvedOptions, InstallReport } from '../types/index';
+import type { ResolvedOptions, InstallReport } from '../types/index';
 import { createLogger } from '../utils/logger';
 import { fileExists, readPackageJsonCached, clearPackageJsonCache } from '../utils/fs';
 import { join } from 'path';
@@ -9,9 +9,11 @@ import {
   type PackageManagerAdapter,
 } from './package-manager-adapter';
 import { findAliasInstallLocation } from './installed-alias-inventory';
-import { aliasTargetName } from './planning-types';
+import { aliasTargetName, type PlannedAliasMapping } from './planning-types';
 
 const logger = createLogger('package-installer');
+
+export type InstallableAlias = Omit<PlannedAliasMapping, 'importerPaths'>;
 
 interface InstalledAliasVerification {
   matches: boolean;
@@ -31,8 +33,8 @@ interface InstalledAliasVerification {
  * 负责安装别名依赖
  *
  * 安装策略：
- * - 只安装 aliasMappings 中有 installSpec 的别名（与主工程版本冲突的）
- * - 复用已存在的别名（installSpec 为空表示复用）
+ * - 安装计划中待安装的别名
+ * - 复用校验通过的已有别名
  * - 不自动安装缺失的 peer 依赖，只记录警告
  */
 export class PackageInstaller {
@@ -54,7 +56,7 @@ export class PackageInstaller {
   /**
    * 安装别名依赖
    */
-  async installAliases(mappings: AliasMapping[]): Promise<InstallReport> {
+  async installAliases(mappings: InstallableAlias[]): Promise<InstallReport> {
     const result: InstallReport = {
       success: true,
       installed: [],
@@ -69,8 +71,11 @@ export class PackageInstaller {
     }
 
     // 过滤出需要安装的，同时拒绝覆盖已占用但不匹配的别名
-    const toInstall: AliasMapping[] = [];
-    const reportCollision = (mapping: AliasMapping, verification: InstalledAliasVerification) => {
+    const toInstall: Array<{ mapping: InstallableAlias; spec: string }> = [];
+    const reportCollision = (
+      mapping: InstallableAlias,
+      verification: InstalledAliasVerification,
+    ) => {
       const collision = {
         code: 'ALIAS_NAME_OCCUPIED',
         aliasName: mapping.aliasName,
@@ -90,7 +95,7 @@ export class PackageInstaller {
       logger.warn(`Alias collision: ${JSON.stringify(collision)}`);
     };
 
-    const verifyAlias = (mapping: AliasMapping): InstalledAliasVerification | undefined => {
+    const verifyAlias = (mapping: InstallableAlias): InstalledAliasVerification | undefined => {
       const location = findAliasInstallLocation(mapping.aliasName, this.options.projectRoot);
       if (!location) return undefined;
       if (location.accessError !== undefined) {
@@ -108,7 +113,7 @@ export class PackageInstaller {
         mapping.resolvedVersion,
       );
     };
-    const reportMissing = (mapping: AliasMapping): void => {
+    const reportMissing = (mapping: InstallableAlias): void => {
       result.success = false;
       result.failed.push(mapping.aliasName);
       result.errors.push('Alias is not installed or resolvable: ' + mapping.aliasName);
@@ -117,7 +122,8 @@ export class PackageInstaller {
     for (const mapping of mappings) {
       const verification = verifyAlias(mapping);
       if (!verification) {
-        if (mapping.installSpec) toInstall.push(mapping);
+        if (mapping.selection.kind === 'install')
+          toInstall.push({ mapping, spec: mapping.selection.spec });
         else reportMissing(mapping);
         continue;
       }
@@ -138,7 +144,7 @@ export class PackageInstaller {
 
     logger.info(`Installing ${toInstall.length} alias packages...`);
 
-    const installSpecs = toInstall.map((m) => m.installSpec);
+    const installSpecs = toInstall.map(({ spec }) => spec);
     let installResult: Awaited<ReturnType<PackageInstaller['runInstall']>>;
     try {
       installResult = await this.runInstall(installSpecs);
@@ -165,7 +171,7 @@ export class PackageInstaller {
     }
 
     if (installResult.success) {
-      for (const mapping of toInstall) {
+      for (const { mapping } of toInstall) {
         const verification = verifyAlias(mapping);
         if (!verification) {
           reportMissing(mapping);
@@ -184,7 +190,7 @@ export class PackageInstaller {
       }
     } else {
       result.success = false;
-      result.failed.push(...toInstall.map((m) => m.aliasName));
+      result.failed.push(...toInstall.map(({ mapping }) => mapping.aliasName));
       result.errors.push(...installResult.errors);
       logger.error(`Failed to install aliases: ${installResult.errors.join(', ')}`);
     }

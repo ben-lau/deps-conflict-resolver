@@ -17,8 +17,8 @@ const mockResolverInstance = {
 
 vi.mock('../../../src/core/resolver', () => ({
   assertSupportedOptions: vi.fn(),
+  createPreparationResolver: () => mockResolverInstance,
   getResolverBuild: () => ({
-    deferPeerProviderChecks: vi.fn(),
     peerProviderRequests: () => [],
     peerProviderCheck: () => undefined,
     redirect(request: string, importer?: string) {
@@ -38,11 +38,6 @@ vi.mock('../../../src/core/resolver', () => ({
     }),
     closeWatch: vi.fn(),
   }),
-  DepsConflictResolver: class MockDepsConflictResolver {
-    constructor() {
-      return mockResolverInstance;
-    }
-  },
 }));
 
 describe('Webpack Plugin', () => {
@@ -64,7 +59,7 @@ describe('Webpack Plugin', () => {
           usedBy: ['some-package'],
           allDependents: ['some-package'],
           importerPaths: ['/test/node_modules/some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ],
       missingFirstLevelPeers: [],

@@ -111,7 +111,7 @@ export async function planAliasPeerLinks(
       installedPaths.set(aliasName, installedPath);
       continue;
     }
-    if (mapping.installSpec && !options.offline && registry.fetchPackageManifest) {
+    if (mapping.selection.kind === 'install' && !options.offline && registry.fetchPackageManifest) {
       try {
         const manifest = await registry.fetchPackageManifest(
           targetPackageName,
@@ -150,7 +150,8 @@ export async function planAliasPeerLinks(
     if (installedPath) importerPaths.add(canonicalPath(installedPath));
     // Registry manifests describe peers, but only installation establishes
     // nested providers. Do not reject an install that can supply those peers.
-    const pendingInstallation = !installedPath && options.autoInstall && importer.installSpec;
+    const pendingInstallation =
+      !installedPath && options.autoInstall && importer.selection.kind === 'install';
 
     const effectivePeers = getEffectivePeerDependencies(
       manifest.name ? manifest : { ...manifest, name: aliasTargetName(importer) },

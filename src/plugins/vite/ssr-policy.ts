@@ -45,7 +45,10 @@ export function planSsrPolicy(
     scopeRequests,
   }: {
     aliasPackages: readonly string[];
-    mappings: readonly AliasMapping[];
+    mappings: readonly Pick<
+      AliasMapping,
+      'aliasName' | 'originalName' | 'usedBy' | 'allDependents' | 'workspaceEntryNames'
+    >[];
     scopeRequests?: AliasScopeRequests;
   },
   {

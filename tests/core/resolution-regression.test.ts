@@ -18,7 +18,7 @@ import { createDependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { createWorkspaceDetector } from '../../src/core/workspace-detector';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import { ResolutionError } from '../../src/core/resolution-error';
-import { DepsConflictResolver, getResolverBuild } from '../../src/core/resolver';
+import { createPreparationResolver, getResolverBuild } from '../../src/core/resolver';
 import { mockRegistry } from '../support/registry';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 import { clearPackageJsonCache, getCachedRealPath } from '../../src/utils/fs';
@@ -92,6 +92,9 @@ describe('peer requests with an npm alias target', () => {
       );
       expect(resolver.resolveModule('api', join(root, 'index.js'))).toBeNull();
       expect(resolver.getDiagnostics()).toEqual([]);
+      const [mapping] = resolver.getAnalysisResult()!.aliasMappings;
+      expect(mapping).toMatchObject({ targetPackageName: 'engine', installSpec: '' });
+      expect(mapping).not.toHaveProperty('selection');
     },
   );
 
@@ -1933,14 +1936,11 @@ describe('resolution correctness with installed packages', () => {
     };
     pointTo(unrelated);
 
-    const resolver = new DepsConflictResolver({
-      ...baseOptions(root),
-      offline: true,
-      strict: true,
-    });
+    const resolver = createPreparationResolver(
+      { ...baseOptions(root), offline: true, strict: true },
+      { trackPackageLookups: true, includeNameProjection: false },
+    );
     const build = getResolverBuild(resolver);
-    build.trackPackageLookups();
-    build.omitNameProjection();
     await build.refreshForWatch({});
 
     const change = { modifiedFiles: new Set([join(root, 'entry.js')]) };
@@ -2150,10 +2150,11 @@ describe('resolution correctness with installed packages', () => {
     };
     pointTo(outside);
 
-    const resolver = new DepsConflictResolver({ ...baseOptions(app), offline: true, strict: true });
+    const resolver = createPreparationResolver(
+      { ...baseOptions(app), offline: true, strict: true },
+      { trackPackageLookups: true, includeNameProjection: false },
+    );
     const build = getResolverBuild(resolver);
-    build.trackPackageLookups();
-    build.omitNameProjection();
     await build.refreshForWatch({});
     const importer = join(nestedLegacy, 'index.js');
     expect(resolver.resolveModule('vue', importer)).toBeNull();

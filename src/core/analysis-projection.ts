@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import type { DependencyInfo, PackageJson } from '../types';
+import type { AliasMapping, AnalysisResult, DependencyInfo, PackageJson } from '../types';
+import type { PlannedAliasMapping, PlannedAnalysisResult } from './planning-types';
 import {
   canonicalPath,
   findPackagePath,
@@ -13,6 +14,25 @@ type ProjectionNode = Pick<DependencyInfo, 'name' | 'version'> &
     PackageJson,
     'dependencies' | 'optionalDependencies' | 'peerDependencies' | 'peerDependenciesMeta'
   > & { parentId: string | null };
+
+export function projectAliasMapping({ selection, ...mapping }: PlannedAliasMapping): AliasMapping {
+  return { ...mapping, installSpec: selection.kind === 'install' ? selection.spec : '' };
+}
+
+export function projectAnalysis(analysis: PlannedAnalysisResult): AnalysisResult {
+  return {
+    ...analysis,
+    aliasMappings: analysis.aliasMappings.map(projectAliasMapping),
+    peerConflicts: analysis.peerConflicts.map((conflict) => ({
+      ...conflict,
+      conflictingRanges: conflict.conflictingRanges.map(({ path, packagePath, requiredRange }) => ({
+        path,
+        packagePath,
+        requiredRange,
+      })),
+    })),
+  };
+}
 
 function dependencyPath(
   nodes: ReadonlyMap<string, ProjectionNode>,

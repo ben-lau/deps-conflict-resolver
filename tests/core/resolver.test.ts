@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DepsConflictResolver, createResolver } from '../../src/core/resolver';
+import { projectAliasMapping } from '../../src/core/analysis-projection';
 import { findProjectRoot } from '../../src/utils/fs';
 import type { PlannedAliasMapping, PlannedAnalysisResult } from '../../src/core/planning-types';
 import { promises as fs } from 'node:fs';
@@ -198,7 +199,7 @@ describe('DepsConflictResolver', () => {
       const legacy: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue2',
-        installSpec: '',
+        selection: { kind: 'verified' },
         resolvedVersion: '2.7.0',
         usedBy: ['legacy-package'],
         allDependents: ['legacy-package'],
@@ -256,7 +257,7 @@ describe('DepsConflictResolver', () => {
         {
           originalName: 'vue',
           aliasName: 'aliased-vue2',
-          installSpec: 'aliased-vue2@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.0' },
           resolvedVersion: '2.7.0',
           usedBy: ['legacy-package'],
           allDependents: ['legacy-package'],
@@ -288,7 +289,7 @@ describe('DepsConflictResolver', () => {
         {
           originalName: 'vue',
           aliasName: 'aliased-vue2',
-          installSpec: 'aliased-vue2@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.0' },
           resolvedVersion: '2.7.0',
           usedBy: ['legacy-package'],
           allDependents: ['legacy-package'],
@@ -595,7 +596,7 @@ describe('DepsConflictResolver', () => {
       const successfulMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue2',
-        installSpec: '',
+        selection: { kind: 'verified' },
         resolvedVersion: '2.7.16',
         usedBy: ['legacy-package'],
         allDependents: ['legacy-package'],
@@ -604,7 +605,7 @@ describe('DepsConflictResolver', () => {
       const failedMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue1',
-        installSpec: 'aliased-vue1@npm:vue@1.7.0',
+        selection: { kind: 'install', spec: 'aliased-vue1@npm:vue@1.7.0' },
         resolvedVersion: '1.7.0',
         usedBy: ['very-legacy-package'],
         allDependents: ['very-legacy-package'],
@@ -633,14 +634,14 @@ describe('DepsConflictResolver', () => {
 
       await expect(resolver.initialize()).resolves.toBeUndefined();
 
-      expect(onInstallComplete).toHaveBeenCalledWith([successfulMapping]);
+      expect(onInstallComplete).toHaveBeenCalledWith([projectAliasMapping(successfulMapping)]);
     });
 
     it('should not infer unknown mappings as successful from an incomplete failed result', async () => {
       const knownMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue2',
-        installSpec: 'aliased-vue2@npm:vue@2.7.16',
+        selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.16' },
         resolvedVersion: '2.7.16',
         usedBy: ['legacy-package'],
         allDependents: ['legacy-package'],
@@ -649,7 +650,7 @@ describe('DepsConflictResolver', () => {
       const failedMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue1',
-        installSpec: 'aliased-vue1@npm:vue@1.7.0',
+        selection: { kind: 'install', spec: 'aliased-vue1@npm:vue@1.7.0' },
         resolvedVersion: '1.7.0',
         usedBy: ['very-legacy-package'],
         allDependents: ['very-legacy-package'],
@@ -685,7 +686,7 @@ describe('DepsConflictResolver', () => {
       const successfulMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue2',
-        installSpec: 'aliased-vue2@npm:vue@2.7.16',
+        selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.16' },
         resolvedVersion: '2.7.16',
         usedBy: ['legacy-package'],
         allDependents: ['legacy-package'],
@@ -694,7 +695,7 @@ describe('DepsConflictResolver', () => {
       const failedMapping: PlannedAliasMapping = {
         originalName: 'vue',
         aliasName: 'aliased-vue1',
-        installSpec: 'aliased-vue1@npm:vue@1.7.0',
+        selection: { kind: 'install', spec: 'aliased-vue1@npm:vue@1.7.0' },
         resolvedVersion: '1.7.0',
         usedBy: ['very-legacy-package'],
         allDependents: ['very-legacy-package'],
@@ -713,7 +714,10 @@ describe('DepsConflictResolver', () => {
           .mockResolvedValueOnce(analysisResult)
           .mockResolvedValue({
             ...analysisResult,
-            aliasMappings: [{ ...successfulMapping, installSpec: '' }, failedMapping],
+            aliasMappings: [
+              { ...successfulMapping, selection: { kind: 'verified' } },
+              failedMapping,
+            ],
           }),
       } as never);
       vi.mocked(createAliasManager).mockImplementation(createRealAliasManager);
@@ -741,8 +745,8 @@ describe('DepsConflictResolver', () => {
         expect.objectContaining({ code: 'ALIAS_INSTALL_FAILED', aliases: ['aliased-vue1'] }),
       );
       expect(resolver.getAnalysisResult()?.aliasMappings).toEqual([
-        { ...successfulMapping, installSpec: '' },
-        failedMapping,
+        projectAliasMapping({ ...successfulMapping, selection: { kind: 'verified' } }),
+        projectAliasMapping(failedMapping),
       ]);
     });
 
@@ -776,7 +780,7 @@ describe('DepsConflictResolver', () => {
         const successfulMapping: PlannedAliasMapping = {
           originalName: 'vue',
           aliasName: 'aliased-vue',
-          installSpec: 'aliased-vue@npm:vue@2.7.16',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.16' },
           resolvedVersion: '2.7.16',
           usedBy: ['legacy-consumer'],
           allDependents: ['legacy-consumer'],
@@ -785,7 +789,7 @@ describe('DepsConflictResolver', () => {
         const failedMapping: PlannedAliasMapping = {
           originalName: 'vue-router',
           aliasName: 'aliased-vue-router',
-          installSpec: 'aliased-vue-router@npm:vue-router@3.6.0',
+          selection: { kind: 'install', spec: 'aliased-vue-router@npm:vue-router@3.6.0' },
           resolvedVersion: '3.6.0',
           usedBy: ['legacy-consumer'],
           allDependents: ['legacy-consumer'],
@@ -805,7 +809,10 @@ describe('DepsConflictResolver', () => {
             .mockResolvedValueOnce(analysisResult)
             .mockResolvedValue({
               ...analysisResult,
-              aliasMappings: [{ ...successfulMapping, installSpec: '' }, failedMapping],
+              aliasMappings: [
+                { ...successfulMapping, selection: { kind: 'verified' } },
+                failedMapping,
+              ],
             }),
         } as never);
         vi.mocked(createPackageInstaller).mockReturnValue({

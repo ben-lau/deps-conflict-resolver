@@ -6,7 +6,7 @@ import type { ResolvedOptions } from '../../src/types';
 const vueAlias: PlannedAliasMapping = {
   originalName: 'vue',
   aliasName: 'aliased-vue2',
-  installSpec: '',
+  selection: { kind: 'verified' },
   resolvedVersion: '2.7.16',
   usedBy: ['package-a'],
   allDependents: ['package-a'],
@@ -94,7 +94,7 @@ describe('AliasManager', () => {
       {
         originalName: '@kso/util',
         aliasName: 'aliased-kso-util',
-        installSpec: '',
+        selection: { kind: 'verified' },
         resolvedVersion: '1.0.0',
         usedBy: ['package'],
         allDependents: ['package'],

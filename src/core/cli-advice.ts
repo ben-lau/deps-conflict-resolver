@@ -53,7 +53,10 @@ export function diagnoseNextSteps(diagnostics: readonly ResolverDiagnostic[]) {
   });
 }
 
-export function suggestEntryPackages(analysis: AnalysisResult, entries: string[]): string[] {
+export function suggestEntryPackages(
+  analysis: Pick<AnalysisResult, 'peerConflicts' | 'diagnostics'>,
+  entries: string[],
+): string[] {
   const names = new Set(entries);
   const suggested = new Set<string>();
   for (const { conflictingRanges, needsAlias } of analysis.peerConflicts) {

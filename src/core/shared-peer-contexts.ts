@@ -88,7 +88,7 @@ export function validateSharedPeerContexts(
   };
   const aliases = new Map<string, Provider>();
   const installedPlans = plans.filter(({ mapping }) => {
-    if (mapping.installSpec) return false;
+    if (mapping.selection.kind === 'install') return false;
     const path = findPackagePath(mapping.aliasName, options.projectRoot);
     if (!path) return false;
     const physical = canonicalPath(path);
@@ -118,7 +118,9 @@ export function validateSharedPeerContexts(
     (matchDirectory ??= createDirectoryScopeMatcher(installedMappings, options));
 
   const installationPending =
-    options.autoInstall && !options.offline && plans.some(({ mapping }) => mapping.installSpec);
+    options.autoInstall &&
+    !options.offline &&
+    plans.some(({ mapping }) => mapping.selection.kind === 'install');
   const validation: PeerValidation = {
     graph,
     options,

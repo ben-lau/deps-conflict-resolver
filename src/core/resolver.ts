@@ -70,6 +70,7 @@ import {
   type ResolutionDraft,
 } from './resolution-generation';
 import { completedMappings, prepareAliases } from './alias-preparation';
+import { projectAliasMapping, projectAnalysis } from './analysis-projection';
 
 const logger = createLogger('resolver');
 const peerOverrideWarningScope = new AsyncLocalStorage<Set<string> | undefined>();
@@ -104,18 +105,14 @@ export interface ModuleRedirect {
 
 interface ResolverBuild {
   redirect(request: string, importer?: string): ModuleRedirect | null;
-  deferPeerProviderChecks(): void;
   peerProviderRequests(): readonly string[];
   peerProviderCheck(request: string, importer?: string): VerifyPeerProvider | undefined;
   guardGeneration(): () => void;
   assertWatchCanWait(): void;
-  trackPackageLookups(): void;
-  omitNameProjection(): void;
-  trackScopeRequests(includeHost: boolean): void;
   refreshForWatch(changes: WatchChanges): Promise<boolean>;
   closeWatch(): void;
   snapshot(): {
-    analysis: AnalysisResult | null;
+    analysis: PlannedAnalysisResult | null;
     scopeRequests?: AliasScopeRequests;
     providers: ReadonlyMap<string, string>;
     packageLookups?: PackageLookups;
@@ -126,6 +123,26 @@ interface ResolverBuild {
 }
 
 const buildAccess = Symbol();
+
+interface PreparationProfile {
+  includeNameProjection?: boolean;
+  trackPackageLookups?: boolean;
+  scopeRequests?: 'graph' | 'host';
+  deferPeerProviderChecks?: boolean;
+}
+
+const preparationProfiles = new WeakMap<DepsConflictResolver, Readonly<PreparationProfile>>();
+
+/** Capture the evidence needed by an adapter when creating its resolver. */
+export function createPreparationResolver(
+  options: DepsConflictResolverOptions,
+  profile: PreparationProfile,
+  hooks?: PluginHooks,
+): DepsConflictResolver {
+  const resolver = new DepsConflictResolver(options, hooks);
+  preparationProfiles.set(resolver, { ...profile });
+  return resolver;
+}
 
 /** Internal interface for bundler adapters. */
 export function getResolverBuild(resolver: DepsConflictResolver): ResolverBuild {
@@ -194,10 +211,6 @@ export class DepsConflictResolver {
   private snapshotGeneration = 0;
   private initialReplanNeeded = false;
   private recoveryWatchFiles?: WatchedFiles;
-  private tracksPackageLookups = false;
-  private includesNameProjection = true;
-  private includeHostScopeRequests?: boolean;
-  private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
   private observedPeerOverrideWarnings?: Set<string>;
   private readonly refreshObservedSnapshot = () =>
@@ -217,23 +230,11 @@ export class DepsConflictResolver {
       }
       return redirect;
     },
-    deferPeerProviderChecks: () => {
-      this.defersPeerProviderChecks = this.userOptions.strict === true;
-    },
     peerProviderRequests: () => this.published?.peerVerifier?.requests ?? [],
     peerProviderCheck: (request, importer) =>
       this.published?.peerVerifier?.forRequest(requestPackageName(request), importer),
     guardGeneration: () => this.guardGeneration(),
     assertWatchCanWait: () => this.assertWatchCanWait(),
-    trackPackageLookups: () => {
-      this.tracksPackageLookups = true;
-    },
-    omitNameProjection: () => {
-      this.includesNameProjection = false;
-    },
-    trackScopeRequests: (includeHost) => {
-      this.includeHostScopeRequests = includeHost;
-    },
     refreshForWatch: (changes) => this.refreshForWatch(changes),
     closeWatch: () => this.closeWatch(),
     snapshot: () => {
@@ -581,7 +582,8 @@ export class DepsConflictResolver {
         const analysis = await inputs.record(analyze);
         const { result: analysisResult } = analysis;
         const reusable =
-          inputs.reusable && analysisResult.aliasMappings.every(({ installSpec }) => !installSpec);
+          inputs.reusable &&
+          analysisResult.aliasMappings.every(({ selection }) => selection.kind === 'verified');
         return {
           result: analysisResult,
           candidate: reusable
@@ -597,7 +599,7 @@ export class DepsConflictResolver {
     // prepare the same workspace, so the notification runs outside the lock.
     const observed = structuredClone(result);
     this.analysisCandidate = observed;
-    await this.runPreparationHook(() => hook.call(this.hooks, observed));
+    await this.runPreparationHook(() => hook.call(this.hooks, projectAnalysis(observed)));
     return candidate;
   }
 
@@ -738,7 +740,7 @@ export class DepsConflictResolver {
     offline = this.options.offline,
     preparedAliases = [],
     clearCache = true,
-    includeNameProjection = this.includesNameProjection,
+    includeNameProjection,
     registryClient,
   }: {
     offline?: boolean;
@@ -747,6 +749,7 @@ export class DepsConflictResolver {
     includeNameProjection?: boolean;
     registryClient?: RegistryClient;
   } = {}): Promise<AnalyzedProject> {
+    const profile = preparationProfiles.get(this);
     this.metrics.counts.analysisPasses++;
     clearPackageJsonCache();
     const analyzer = createDependencyAnalyzer(
@@ -760,22 +763,22 @@ export class DepsConflictResolver {
       this.metrics.measureAsync('analysis', () =>
         analyzer.analyze({
           clearCache,
-          includeNameProjection,
-          includeHostScopeRequests: this.includeHostScopeRequests,
-          captureScopeRequests:
-            this.includeHostScopeRequests === undefined
-              ? undefined
-              : (requests) => {
-                  scopeRequests = requests;
-                },
+          includeNameProjection: includeNameProjection ?? profile?.includeNameProjection,
+          includeHostScopeRequests: profile?.scopeRequests === 'host',
+          captureScopeRequests: profile?.scopeRequests
+            ? (requests) => {
+                scopeRequests = requests;
+              }
+            : undefined,
           metrics: this.metrics,
           warnedPeerOverrideSelectors: peerOverrideWarningScope.getStore(),
-          deferRequiredPeerCheck: this.defersPeerProviderChecks
-            ? (check) => checks.push(check)
-            : undefined,
+          deferRequiredPeerCheck:
+            this.options.strict && profile?.deferPeerProviderChecks
+              ? (check) => checks.push(check)
+              : undefined,
         }),
       );
-    const packageLookups: PackageLookups | undefined = this.tracksPackageLookups
+    const packageLookups: PackageLookups | undefined = profile?.trackPackageLookups
       ? { paths: new Map(), missing: new Map() }
       : undefined;
     const result = await (packageLookups
@@ -793,12 +796,12 @@ export class DepsConflictResolver {
     const mappings = draft.analysis!.aliasMappings;
     compileActiveMappings(
       draft,
-      mappings.filter((mapping) => !mapping.installSpec),
+      mappings.filter(({ selection }) => selection.kind === 'verified'),
       this.options,
       this.fileSystemCache,
     );
     for (const mapping of mappings) {
-      if (mapping.installSpec)
+      if (mapping.selection.kind === 'install')
         draft.installDiagnostics.push({
           code: 'ALIAS_NOT_INSTALLED',
           severity: 'error',
@@ -881,7 +884,7 @@ export class DepsConflictResolver {
         setDraftAnalysis(draft, analysis);
         compileActiveMappings(
           draft,
-          analysis.result.aliasMappings.filter((mapping) => !mapping.installSpec),
+          analysis.result.aliasMappings.filter(({ selection }) => selection.kind === 'verified'),
           this.options,
           this.fileSystemCache,
         );
@@ -973,7 +976,9 @@ export class DepsConflictResolver {
     const hook = this.hooks.onInstallComplete;
     if (!installation || !analysis || !hook) return;
     const completed = completedMappings(analysis.aliasMappings, installation);
-    await this.runPreparationHook(() => hook.call(this.hooks, structuredClone(completed)));
+    await this.runPreparationHook(() =>
+      hook.call(this.hooks, structuredClone(completed.map(projectAliasMapping))),
+    );
     // A hook can queue more preparation work while the lock is released.
     await waitForProjectPreparation(this.preparation!);
   }
@@ -1118,7 +1123,8 @@ export class DepsConflictResolver {
    * 获取分析结果
    */
   getAnalysisResult(): AnalysisResult | null {
-    return structuredClone(this.published ? this.published.rules.analysis : this.analysisCandidate);
+    const analysis = this.published ? this.published.rules.analysis : this.analysisCandidate;
+    return analysis && structuredClone(projectAnalysis(analysis));
   }
 
   private visibleDiagnostics(): ResolverDiagnostic[] {
@@ -1152,7 +1158,7 @@ export class DepsConflictResolver {
     const diagnostics = generationDiagnostics(draft);
     if (!diagnostics.some(({ severity }) => severity === 'error')) return;
     const preparation = structuredClone({
-      aliases: draft.analysis?.aliasMappings ?? [],
+      aliases: draft.analysis?.aliasMappings.map(projectAliasMapping) ?? [],
       diagnostics,
       installation,
     });

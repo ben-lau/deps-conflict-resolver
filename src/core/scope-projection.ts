@@ -156,7 +156,7 @@ export function projectAliasScopes(
   },
 ): PlannedAlias[] {
   const project = (
-    { aliasName, targetPackageName, version, installSpec, requests }: AliasGroup,
+    { aliasName, targetPackageName, version, selection, requests }: AliasGroup,
     pruneIncompatibleBranch?: PruneIncompatibleBranch,
   ): PlannedAlias => {
     const scope = projectPeerScope(graph, workspace, {
@@ -176,7 +176,7 @@ export function projectAliasScopes(
         originalName: packageName,
         ...(targetPackageName !== packageName && { targetPackageName }),
         aliasName,
-        installSpec,
+        selection,
         resolvedVersion: version,
         usedBy: requests.map(({ path }) => path.join('>')),
         ...(workspaceEntryNames.length > 0 ? { workspaceEntryNames } : {}),
@@ -189,7 +189,7 @@ export function projectAliasScopes(
     };
   };
 
-  const verified = groups.filter(({ installSpec }) => !installSpec);
+  const verified = groups.filter(({ selection }) => selection.kind === 'verified');
   let findProvider: PruneIncompatibleBranch | undefined;
   const pruneIncompatibleBranch: PruneIncompatibleBranch | undefined =
     groups.length > 1 && verified.length > 0

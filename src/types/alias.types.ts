@@ -6,7 +6,7 @@ import type { ResolverDiagnostic } from './diagnostic.types';
  */
 export interface AliasMapping {
   /**
-   * 原始包名
+   * 需要重定向的导入包名
    */
   originalName: string;
 
@@ -19,7 +19,7 @@ export interface AliasMapping {
   aliasName: string;
 
   /**
-   * 实际安装的包名和版本
+   * 待安装的 alias 规格。复用已验证的 alias 时为空字符串。
    */
   installSpec: string;
 

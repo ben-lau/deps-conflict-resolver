@@ -8,9 +8,12 @@ import type {
 import type { PluginConfig, AnalysisResult } from '../../types/index';
 import {
   assertSupportedOptions,
-  DepsConflictResolver,
+  createPreparationResolver,
   getResolverBuild,
+  type DepsConflictResolver,
 } from '../../core/resolver';
+import { projectAnalysis } from '../../core/analysis-projection';
+import type { PlannedAnalysisResult } from '../../core/planning-types';
 import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
 import { createLogger, type Logger } from '../../utils/logger';
 import {
@@ -79,7 +82,7 @@ function moduleRequests(module: NormalModule): string[] {
 class CompilerResolution {
   private readonly logger: Logger;
   private resolver: DepsConflictResolver | null = null;
-  private analysisResult: AnalysisResult | null = null;
+  private analysisResult: PlannedAnalysisResult | null = null;
   private initPromise: Promise<void> | null = null;
   private initialized = false;
   private generation = 0;
@@ -117,8 +120,11 @@ class CompilerResolution {
         this.logger.debug('Initializing dependencies resolver...');
 
         const { hooks, ...resolverOptions } = this.config;
-        this.resolver = new DepsConflictResolver(resolverOptions, hooks);
-        getResolverBuild(this.resolver).deferPeerProviderChecks();
+        this.resolver = createPreparationResolver(
+          resolverOptions,
+          { deferPeerProviderChecks: true },
+          hooks,
+        );
       }
     } catch (error) {
       this.analysisResult = null;
@@ -498,7 +504,7 @@ class CompilerResolution {
   }
 
   getAnalysisResult(): AnalysisResult | null {
-    return structuredClone(this.analysisResult);
+    return this.analysisResult && structuredClone(projectAnalysis(this.analysisResult));
   }
 
   getAliasConfig(): Record<string, string | false | string[]> {

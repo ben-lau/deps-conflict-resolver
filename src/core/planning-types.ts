@@ -14,8 +14,11 @@ export interface PhysicalPeerConflict extends PeerConflict {
   conflictingRanges: ResolvedPeerRequest[];
 }
 
-export interface PlannedAliasMapping extends AliasMapping {
+export type AliasSelection = { kind: 'verified' } | { kind: 'install'; spec: string };
+
+export interface PlannedAliasMapping extends Omit<AliasMapping, 'installSpec'> {
   importerPaths: string[];
+  selection: AliasSelection;
 }
 
 export function aliasTargetName(
@@ -37,7 +40,7 @@ export interface AliasGroup {
   aliasName: string;
   targetPackageName: string;
   version: string;
-  installSpec: string;
+  selection: AliasSelection;
   requests: readonly ResolvedPeerRequest[];
 }
 
@@ -47,7 +50,7 @@ export interface PlannedAlias {
   inheritedMismatches: readonly string[];
 }
 
-export interface PlannedAnalysisResult extends AnalysisResult {
+export interface PlannedAnalysisResult extends Omit<AnalysisResult, 'aliasMappings'> {
   peerConflicts: PhysicalPeerConflict[];
   aliasMappings: PlannedAliasMapping[];
 }

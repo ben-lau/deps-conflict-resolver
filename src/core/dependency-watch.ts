@@ -93,7 +93,7 @@ export function collectWatchFiles(
   }: {
     analysis: PlannedAnalysisResult | null;
     entries: readonly string[];
-    activeAliases: readonly AliasMapping[];
+    activeAliases: readonly Pick<AliasMapping, 'aliasName'>[];
     scopeRequests?: AliasScopeRequests;
     failed: boolean;
     installedPaths?: ReadonlyMap<string, string>;

@@ -17,24 +17,16 @@ const mockResolverInstance = {
 
 vi.mock('../../../src/core/resolver', () => ({
   assertSupportedOptions: vi.fn(),
+  createPreparationResolver: () => mockResolverInstance,
   getResolverBuild: () => ({
-    deferPeerProviderChecks: vi.fn(),
-    omitNameProjection: vi.fn(),
-    trackScopeRequests: vi.fn(),
     peerProviderRequests: () => [],
     peerProviderCheck: () => undefined,
-    trackPackageLookups: vi.fn(),
     snapshot: () => ({ analysis: mockResolverInstance.getAnalysisResult() }),
     redirect(request: string, importer?: string) {
       const target = mockResolverInstance.resolveModule(request, importer);
       return target ? { target, source: 'alias' } : null;
     },
   }),
-  DepsConflictResolver: class MockDepsConflictResolver {
-    constructor() {
-      return mockResolverInstance;
-    }
-  },
 }));
 
 async function configure(

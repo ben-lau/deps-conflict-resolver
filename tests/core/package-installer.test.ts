@@ -5,7 +5,8 @@ import { lstatSync, promises as fs, readFileSync } from 'node:fs';
 import { spawn } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { ResolvedOptions, AliasMapping } from '../../src/types';
+import type { ResolvedOptions } from '../../src/types';
+import type { InstallableAlias } from '../../src/core/package-installer';
 import type {
   PackageManagerAdapter,
   PackageManagerRunResult,
@@ -76,7 +77,7 @@ describe('PackageInstaller', () => {
           originalName: 'vue',
           aliasName: 'missing-alias',
           resolvedVersion: '2.7.0',
-          installSpec: 'missing-alias@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'missing-alias@npm:vue@2.7.0' },
           usedBy: ['legacy'],
           allDependents: ['legacy'],
         },
@@ -108,7 +109,7 @@ describe('PackageInstaller', () => {
                 originalName: 'vue',
                 aliasName: 'vue2',
                 resolvedVersion: '2.7.0',
-                installSpec: '',
+                selection: { kind: 'verified' },
                 usedBy: ['legacy'],
                 allDependents: ['legacy'],
               },
@@ -133,14 +134,14 @@ describe('PackageInstaller', () => {
 
     it('rejects a reused mapping whose installation disappeared', async () => {
       vi.mocked(fileExists).mockReturnValue(false);
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: '', // 空表示复用
+          selection: { kind: 'verified' },
         },
       ];
 
@@ -161,14 +162,14 @@ describe('PackageInstaller', () => {
         }),
       );
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -212,7 +213,7 @@ describe('PackageInstaller', () => {
           resolvedVersion: '2.7.0',
           usedBy: ['legacy-package'],
           allDependents: ['legacy-package'],
-          installSpec: '',
+          selection: { kind: 'verified' },
         },
         {
           originalName: 'vue',
@@ -220,7 +221,7 @@ describe('PackageInstaller', () => {
           resolvedVersion: '2.7.1',
           usedBy: ['modern-package'],
           allDependents: ['modern-package'],
-          installSpec: 'aliased-vue3@npm:vue@2.7.1',
+          selection: { kind: 'install', spec: 'aliased-vue3@npm:vue@2.7.1' },
         },
       ]);
 
@@ -263,13 +264,13 @@ describe('PackageInstaller', () => {
           { ...mockOptions, projectRoot },
           { install },
         );
-        const mapping: AliasMapping = {
+        const mapping: InstallableAlias = {
           originalName: 'vue',
           aliasName: 'aliased-vue2',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue2@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.0' },
         };
 
         const result = await collisionInstaller.installAliases([mapping]);
@@ -337,7 +338,7 @@ describe('PackageInstaller', () => {
               originalName: 'vue',
               aliasName: 'vue2',
               resolvedVersion: '2.6.14',
-              installSpec: '',
+              selection: { kind: 'verified' },
               usedBy: ['legacy'],
               allDependents: ['legacy'],
             },
@@ -345,7 +346,7 @@ describe('PackageInstaller', () => {
               originalName: 'renderer',
               aliasName: 'renderer1',
               resolvedVersion: '1.0.0',
-              installSpec: 'renderer1@npm:renderer@1.0.0',
+              selection: { kind: 'install', spec: 'renderer1@npm:renderer@1.0.0' },
               usedBy: ['legacy'],
               allDependents: ['legacy'],
             },
@@ -397,7 +398,7 @@ describe('PackageInstaller', () => {
             resolvedVersion: '2.7.0',
             usedBy: ['some-package'],
             allDependents: ['some-package'],
-            installSpec: 'aliased-vue2@npm:vue@2.7.0',
+            selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.0' },
           },
         ]);
 
@@ -431,13 +432,13 @@ describe('PackageInstaller', () => {
           { ...mockOptions, projectRoot },
           { install },
         );
-        const mapping: AliasMapping = {
+        const mapping: InstallableAlias = {
           originalName: 'vue',
           aliasName: 'aliased-vue2',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: '',
+          selection: { kind: 'verified' },
         };
 
         const result = await collisionInstaller.installAliases([mapping]);
@@ -460,14 +461,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -492,14 +493,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -522,14 +523,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -548,14 +549,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(1, '', 'Install failed');
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -576,14 +577,14 @@ describe('PackageInstaller', () => {
         mockChild.emit('error', new Error('Command not found'));
       }, 10);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -606,14 +607,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -636,14 +637,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -663,14 +664,14 @@ describe('PackageInstaller', () => {
       const mockChild = createMockChildProcess(0);
       vi.mocked(spawn).mockReturnValue(mockChild as never);
 
-      const mappings: AliasMapping[] = [
+      const mappings: InstallableAlias[] = [
         {
           originalName: 'vue',
           aliasName: 'aliased-vue',
           resolvedVersion: '2.7.0',
           usedBy: ['some-package'],
           allDependents: ['some-package'],
-          installSpec: 'aliased-vue@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
         },
       ];
 
@@ -692,7 +693,7 @@ describe('PackageInstaller', () => {
           originalName: 'vue',
           aliasName: 'vue2',
           resolvedVersion: '2.7.0',
-          installSpec: 'vue2@npm:vue@2.7.0',
+          selection: { kind: 'install', spec: 'vue2@npm:vue@2.7.0' },
           usedBy: ['legacy'],
           allDependents: ['legacy'],
         },
@@ -720,18 +721,18 @@ describe('PackageInstaller', () => {
         install,
       };
       const injectedInstaller = new PackageInstaller(mockOptions, packageManager);
-      const mapping: AliasMapping = {
+      const mapping: InstallableAlias = {
         originalName: 'vue',
         aliasName: 'aliased-vue',
         resolvedVersion: '2.7.0',
         usedBy: ['some-package'],
         allDependents: ['some-package'],
-        installSpec: 'aliased-vue@npm:vue@2.7.0',
+        selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
       };
 
       const result = await injectedInstaller.installAliases([mapping]);
 
-      expect(install).toHaveBeenCalledWith([mapping.installSpec]);
+      expect(install).toHaveBeenCalledWith(['aliased-vue@npm:vue@2.7.0']);
       expect(spawn).not.toHaveBeenCalled();
       expect(result).toEqual({
         success: false,
@@ -758,13 +759,13 @@ describe('PackageInstaller', () => {
         } satisfies PackageManagerRunResult),
       };
       const injectedInstaller = new PackageInstaller(mockOptions, packageManager);
-      const mapping: AliasMapping = {
+      const mapping: InstallableAlias = {
         originalName: 'vue',
         aliasName: 'aliased-vue',
         resolvedVersion: '2.7.0',
         usedBy: ['some-package'],
         allDependents: ['some-package'],
-        installSpec: 'aliased-vue@npm:vue@2.7.0',
+        selection: { kind: 'install', spec: 'aliased-vue@npm:vue@2.7.0' },
       };
 
       const result = await injectedInstaller.installAliases([mapping]);

@@ -351,13 +351,13 @@ class AliasVersionPlanner {
     for (const packageName of affectedPackages) {
       const packagePlans = plans.filter(({ mapping }) => mapping.originalName === packageName);
       const groups = packagePlans.map((plan) => {
-        const { aliasName, resolvedVersion, installSpec } = plan.mapping;
+        const { aliasName, resolvedVersion, selection } = plan.mapping;
         return (
           replacements.get(plan) ?? {
             aliasName,
             targetPackageName: aliasTargetName(plan.mapping),
             version: resolvedVersion,
-            installSpec,
+            selection,
             requests: plan.consumers,
           }
         );
@@ -498,12 +498,18 @@ class AliasVersionPlanner {
     const used = new Set(plans.map(({ mapping }) => mapping.aliasName));
     for (const { name, version } of this.inventory.discover(targetPackageName).candidates) {
       if (!used.has(name) && ranges.every((range) => satisfies(version, range))) {
-        yield { aliasName: name, targetPackageName, version, installSpec: '', requests };
+        yield {
+          aliasName: name,
+          targetPackageName,
+          version,
+          selection: { kind: 'verified' },
+          requests,
+        };
       }
     }
     const versions = versionsByPackage.get(targetPackageName);
     if (!versions || this.options.offline) return;
-    if (plan.mapping.installSpec) used.delete(aliasName);
+    if (plan.mapping.selection.kind === 'install') used.delete(aliasName);
     for (const version of findIntersection(versions, ranges).sort((a, b) => compare(b, a))) {
       if (version === resolvedVersion) continue;
       // An absent manifest would require a new request for each speculative version.
@@ -624,7 +630,7 @@ class AliasVersionPlanner {
         aliasName: alias.name,
         targetPackageName,
         version: alias.version,
-        installSpec: '', // 不需要安装
+        selection: { kind: 'verified' },
         requests,
       });
     }
@@ -779,7 +785,7 @@ class AliasVersionPlanner {
         aliasName: existingAlias.name,
         targetPackageName,
         version: existingAlias.version,
-        installSpec: '', // 不需要安装
+        selection: { kind: 'verified' },
         requests: group,
       };
     }
@@ -818,7 +824,7 @@ class AliasVersionPlanner {
       if (peerRedirects && !alternative) return null;
       bestVersion = alternative ?? bestVersion;
     }
-    const { aliasName, installSpec } = this.inventory.planInstall(
+    const { aliasName, selection } = this.inventory.planInstall(
       targetPackageName,
       bestVersion,
       usedAliasNames,
@@ -830,7 +836,7 @@ class AliasVersionPlanner {
       aliasName,
       targetPackageName,
       version: bestVersion,
-      installSpec,
+      selection,
       requests: group,
     };
   }

@@ -39,7 +39,7 @@ function mapping(
   return {
     originalName: 'vue',
     aliasName,
-    installSpec: '',
+    selection: { kind: 'verified' },
     resolvedVersion: '2.7.16',
     usedBy: ['legacy'],
     allDependents: ['legacy', 'shared', 'excluded'],

@@ -251,7 +251,9 @@ export function validateInstalledPeerProviders(
   diagnostics: ResolverDiagnostic[],
   deferRequiredCheck?: (check: RequiredPeerProviderCheck) => void,
 ): void {
-  const candidates = mappings.filter(({ installSpec }) => !installSpec || options.autoInstall);
+  const candidates = mappings.filter(
+    ({ selection }) => selection.kind === 'verified' || options.autoInstall,
+  );
   const originals = new Set(candidates.map(({ originalName }) => originalName));
   const byAlias = new Map(candidates.map((mapping) => [mapping.aliasName, mapping]));
   let matcher: ReturnType<typeof createDirectoryScopeMatcher> | undefined;
@@ -315,7 +317,7 @@ function validateOptionalPeers(
         )
           continue;
         const actual = installedProvider(graph, node, peer);
-        const activeAlias = alias?.installSpec === '' ? alias : undefined;
+        const activeAlias = alias?.selection.kind === 'verified' ? alias : undefined;
         const version = activeAlias?.resolvedVersion ?? actual?.version;
         if (!version || !isValidVersion(version)) continue;
         const name = activeAlias ? aliasTargetName(activeAlias) : actual?.manifest.name;

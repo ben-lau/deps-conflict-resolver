@@ -112,7 +112,7 @@ describe('DependencyAnalyzer', () => {
     expect(planned.aliasMappings).toEqual([
       expect.objectContaining({
         resolvedVersion: '2.7.16',
-        installSpec: 'aliased-vue2@npm:vue@2.7.16',
+        selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.16' },
         usedBy: ['package-a'],
       }),
     ]);
@@ -395,7 +395,7 @@ describe('DependencyAnalyzer offline alias reuse', () => {
         expect.objectContaining({
           originalName: 'vue',
           aliasName: 'vue2',
-          installSpec: '',
+          selection: { kind: 'verified' },
           resolvedVersion: '2.7.16',
         }),
       );
@@ -490,7 +490,7 @@ describe('DependencyAnalyzer offline alias reuse', () => {
         expect.objectContaining({
           originalName: 'vue',
           aliasName: 'vue2',
-          installSpec: '',
+          selection: { kind: 'verified' },
           resolvedVersion: '2.7.16',
         }),
       );
@@ -586,12 +586,12 @@ describe('DependencyAnalyzer offline alias reuse', () => {
       expect(result.aliasMappings).toContainEqual(
         expect.objectContaining({
           originalName: 'vue',
-          installSpec: 'aliased-vue2@npm:vue@2.7.16',
+          selection: { kind: 'install', spec: 'aliased-vue2@npm:vue@2.7.16' },
           resolvedVersion: '2.7.16',
         }),
       );
       expect(result.aliasMappings).not.toContainEqual(
-        expect.objectContaining({ aliasName: 'vue2', installSpec: '' }),
+        expect.objectContaining({ aliasName: 'vue2', selection: { kind: 'verified' } }),
       );
     } finally {
       vi.unstubAllGlobals();
@@ -685,7 +685,7 @@ describe('DependencyAnalyzer offline alias reuse', () => {
       expect(result.aliasMappings).toContainEqual(
         expect.objectContaining({
           aliasName: 'vue2',
-          installSpec: '',
+          selection: { kind: 'verified' },
           resolvedVersion: '2.7.16',
           usedBy: [installedRequestPackage],
         }),
@@ -1351,7 +1351,7 @@ describe('DependencyAnalyzer alias ownership', () => {
     expect(result.aliasMappings).toEqual([
       expect.objectContaining({
         aliasName,
-        installSpec: `${aliasName}@npm:vue@2.6.14`,
+        selection: { kind: 'install', spec: `${aliasName}@npm:vue@2.6.14` },
       }),
     ]);
   });
@@ -1384,7 +1384,7 @@ describe('DependencyAnalyzer alias ownership', () => {
     expect(result.aliasMappings).toEqual([
       expect.objectContaining({
         aliasName: 'aliased-vue2-3',
-        installSpec: 'aliased-vue2-3@npm:vue@2.6.14',
+        selection: { kind: 'install', spec: 'aliased-vue2-3@npm:vue@2.6.14' },
       }),
     ]);
     expect(await fs.readdir(occupied)).toEqual([]);
@@ -1456,7 +1456,7 @@ describe('DependencyAnalyzer alias ownership', () => {
         expect.objectContaining({
           originalName: 'vue',
           aliasName: 'aliased-vue2-2',
-          installSpec: 'aliased-vue2-2@npm:vue@2.7.16',
+          selection: { kind: 'install', spec: 'aliased-vue2-2@npm:vue@2.7.16' },
         }),
       );
       expect(result.aliasMappings).not.toContainEqual(
@@ -1535,7 +1535,7 @@ describe('DependencyAnalyzer installed alias selection', () => {
         expect.objectContaining({
           originalName: packageName,
           aliasName,
-          installSpec: '',
+          selection: { kind: 'verified' },
           resolvedVersion: '2.6.14',
           importerPaths: [importer],
         }),
@@ -1621,7 +1621,7 @@ describe('DependencyAnalyzer installed alias selection', () => {
         expect(result.aliasMappings).toEqual([
           expect.objectContaining({
             aliasName: 'vue2',
-            installSpec: '',
+            selection: { kind: 'verified' },
             resolvedVersion: '2.6.14',
             importerPaths: [importer],
             usedBy: ['legacy-a', 'legacy-b'],
@@ -1679,7 +1679,7 @@ describe('DependencyAnalyzer installed alias selection', () => {
     expect(result.aliasMappings).toEqual([
       expect.objectContaining({
         aliasName: 'vue2',
-        installSpec: '',
+        selection: { kind: 'verified' },
         usedBy: ['legacy'],
         allDependents: ['legacy'],
         importerPaths: [legacy],

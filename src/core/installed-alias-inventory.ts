@@ -11,7 +11,7 @@ import {
   matchesExactVersion,
 } from '../utils/semver';
 import { declaredDependencies, parseNpmAlias } from '../utils/version-spec';
-import { aliasTargetName } from './planning-types';
+import { aliasTargetName, type AliasGroup } from './planning-types';
 import type { WorkspaceDetector } from './workspace-detector';
 
 const logger = createLogger('dependency-analyzer');
@@ -73,7 +73,10 @@ export class InstalledAliasInventory {
     hostManifest: PackageJson,
     private readonly workspace: WorkspaceDetector,
     private readonly watchFiles: Set<string>,
-    preparedAliases: readonly AliasMapping[],
+    preparedAliases: readonly Pick<
+      AliasMapping,
+      'aliasName' | 'originalName' | 'targetPackageName' | 'resolvedVersion'
+    >[],
   ) {
     const { projectRoot } = options;
     watchFiles.add(join(projectRoot, 'package.json'));
@@ -141,10 +144,13 @@ export class InstalledAliasInventory {
     packageName: string,
     version: string,
     pendingNames: ReadonlySet<string>,
-  ): { aliasName: string; installSpec: string } {
+  ): Pick<AliasGroup, 'aliasName' | 'selection'> {
     const aliasName = this.uniqueAliasName(packageName, version, pendingNames);
     // The installer verifies matching undeclared aliases before reanalysis.
-    return { aliasName, installSpec: createAliasInstallSpec(aliasName, packageName, version) };
+    return {
+      aliasName,
+      selection: { kind: 'install', spec: createAliasInstallSpec(aliasName, packageName, version) },
+    };
   }
 
   private discoverInstalledAliases(packageName: string): AliasDiscovery {

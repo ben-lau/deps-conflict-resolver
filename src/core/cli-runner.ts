@@ -1,11 +1,12 @@
 import { extname, resolve } from 'node:path';
 import { stat, writeFile } from 'node:fs/promises';
-import { DepsConflictResolver, getResolverBuild } from './resolver';
+import { createPreparationResolver, getResolverBuild } from './resolver';
 import { findPackagePath, findProjectRoot, readPackageJsonCached } from '../utils/fs';
 import { LogLevel, withLogLevel } from '../utils/logger';
 import { ResolutionError } from './resolution-error';
 import { loadCliConfig } from './cli-config';
 import { diagnoseNextSteps, suggestEntryPackages } from './cli-advice';
+import { projectAliasMapping } from './analysis-projection';
 import type { DepsConflictResolverOptions } from '../types';
 
 interface CliOutput {
@@ -134,17 +135,19 @@ export async function runCli(
     ];
 
     const offline = command === 'init' || options.offline === true;
-    const resolver = new DepsConflictResolver({
-      ...options,
-      projectRoot,
-      dependencies,
-      debug: false,
-      offline,
-      strict: command === 'prepare' && strictMode,
-      autoInstall: command === 'prepare',
-    });
+    const resolver = createPreparationResolver(
+      {
+        ...options,
+        projectRoot,
+        dependencies,
+        debug: false,
+        offline,
+        strict: command === 'prepare' && strictMode,
+        autoInstall: command === 'prepare',
+      },
+      { includeNameProjection: false },
+    );
     const build = getResolverBuild(resolver);
-    build.omitNameProjection();
     let failure: ResolutionError['preparation'];
     try {
       // Keep CLI output machine-readable without silencing other resolvers.
@@ -189,7 +192,7 @@ export async function runCli(
       projectRoot,
       packageManager: resolver.getOptions().packageManager,
       dependencies,
-      aliases: failure?.aliases ?? analysis!.aliasMappings,
+      aliases: failure?.aliases ?? analysis!.aliasMappings.map(projectAliasMapping),
       activeAliases: failure ? [] : resolver.getAliasPathMappings(),
       diagnostics,
       actions: diagnoseNextSteps(diagnostics),

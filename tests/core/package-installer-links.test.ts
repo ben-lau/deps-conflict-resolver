@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PackageInstaller } from '../../src/core/package-installer';
 import { clearPackageJsonCache } from '../../src/utils/fs';
-import type { AliasMapping } from '../../src/types';
+import type { InstallableAlias } from '../../src/core/package-installer';
 
 const roots: string[] = [];
 function pkg(directory: string, name: string, version: string): void {
@@ -71,7 +71,7 @@ it.each(['dangling link', 'dangling link over a hoisted alias', 'file'])(
         originalName: 'vue',
         aliasName: 'vue2',
         resolvedVersion: '2.7.16',
-        installSpec: 'vue2@npm:vue@2.7.16',
+        selection: { kind: 'install', spec: 'vue2@npm:vue@2.7.16' },
         usedBy: ['legacy'],
         allDependents: ['legacy'],
       },
@@ -117,12 +117,12 @@ it.each([
     symlinkSync(old, link, 'junction');
     const nativeRequire = createRequire(join(app, 'package.json'));
     expect(nativeRequire.resolve('vue2/package.json')).toBe(join(old, 'package.json'));
-    const mappings: AliasMapping[] = [
+    const mappings: InstallableAlias[] = [
       {
         originalName: 'vue',
         aliasName: 'vue2',
         resolvedVersion: '2.6.14',
-        installSpec: '',
+        selection: { kind: 'verified' },
         usedBy: ['legacy'],
         allDependents: ['legacy'],
       },
@@ -130,7 +130,7 @@ it.each([
         originalName: 'renderer',
         aliasName: 'renderer1',
         resolvedVersion: '1.0.0',
-        installSpec: 'renderer1@npm:renderer@1.0.0',
+        selection: { kind: 'install', spec: 'renderer1@npm:renderer@1.0.0' },
         usedBy: ['legacy'],
         allDependents: ['legacy'],
       },
