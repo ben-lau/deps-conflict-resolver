@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,9 +117,24 @@ it.each([false, true])(
 it('uses the explicit project root and exposes its analysis and aliases on a single compiler', async () => {
   const projectRoot = fixture('3.1.0', '2.7.16');
   const context = fixture('3.2.0', '2.7.17');
+  const first = join(projectRoot, 'node_modules', 'legacy');
+  const second = join(projectRoot, 'node_modules', 'other');
+  manifest(first, {
+    name: 'legacy',
+    version: '1.0.0',
+    dependencies: { shared: '^1' },
+    peerDependencies: { vue: '^2' },
+  });
+  manifest(second, { name: 'other', version: '1.0.0', dependencies: { shared: '^2' } });
+  const firstShared = join(first, 'node_modules', 'shared');
+  const secondShared = join(second, 'node_modules', 'shared');
+  manifest(firstShared, { name: 'shared', version: '1.0.0' });
+  manifest(secondShared, { name: 'shared', version: '2.0.0' });
+  const slot = join(projectRoot, 'node_modules', 'shared');
+  symlinkSync(secondShared, slot, 'junction');
   const plugin = new DepsConflictResolverWebpackPlugin({
     projectRoot,
-    dependencies: ['legacy'],
+    dependencies: ['legacy', 'other'],
     offline: true,
     strict: true,
   });
@@ -131,9 +146,21 @@ it('uses the explicit project root and exposes its analysis and aliases on a sin
   expect(readBundle(context)).toEqual({ host: '3.1.0', legacy: '2.7.16' });
   expect(plugin.isInitialized()).toBe(true);
   expect(plugin.getResolver()?.getOptions().projectRoot).toBe(projectRoot);
-  expect(plugin.getAnalysisResult()?.aliasMappings).toEqual([
+  rmSync(slot);
+  symlinkSync(firstShared, slot, 'junction');
+  manifest(secondShared, { name: 'shared', version: '2.1.0' });
+
+  const result = plugin.getAnalysisResult()!;
+  expect(result.analyzedDependencies.get('shared')).toMatchObject({
+    version: '2.0.0',
+    dependencyPath: ['other'],
+  });
+  expect(result.aliasMappings).toEqual([
     expect.objectContaining({ originalName: 'vue', aliasName: 'vue2', resolvedVersion: '2.7.16' }),
   ]);
+  result.analyzedDependencies.clear();
+  result.aliasMappings[0]!.aliasName = 'edited';
+  expect(plugin.getAnalysisResult()?.analyzedDependencies.get('shared')?.version).toBe('2.0.0');
   expect(plugin.getAliasConfig()).toEqual({ vue2: join(projectRoot, 'node_modules', 'vue2') });
 });
 

@@ -237,6 +237,75 @@ describe('Vite final configuration', () => {
     },
   );
 
+  it.each([false, true])(
+    'builds after a host-only lookup changes (analysis hook=%s)',
+    async (withHook) => {
+      const root = fixture('2.7.16');
+      const legacy = writeModule(
+        root,
+        'legacy',
+        {
+          name: 'legacy',
+          version: '1.0.0',
+          dependencies: { helper: '^1' },
+          peerDependencies: { vue: '^2' },
+        },
+        'import {version as peer} from "vue"; import {version as helper} from "helper"; export const version = peer + ":" + helper;',
+      );
+      writeModule(
+        legacy,
+        'helper',
+        { name: 'helper', version: '1.0.0' },
+        'export const version = "nested";',
+      );
+      const onAnalysisComplete = vi.fn<NonNullable<PluginHooks['onAnalysisComplete']>>(
+        (analysis) => {
+          expect(analysis.analyzedDependencies.get('helper')).toMatchObject({
+            version: '1.0.0',
+            dependencyPath: ['legacy'],
+          });
+          analysis.aliasMappings.length = 0;
+        },
+      );
+      const fetch = vi.spyOn(globalThis, 'fetch');
+      const install = vi.fn();
+      vi.spyOn(packageManager, 'createPackageManagerAdapter').mockReturnValue({ install });
+      const builder = await createBuilder(
+        {
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [
+            plugin({
+              dependencies: ['legacy'],
+              offline: true,
+              strict: true,
+              hooks: withHook ? { onAnalysisComplete } : undefined,
+            }),
+          ],
+          build: {
+            lib: { entry: join(root, 'entry.js'), formats: ['cjs'], fileName: () => 'runtime.cjs' },
+          },
+        },
+        true,
+      );
+      writeModule(
+        root,
+        'helper',
+        { name: 'helper', version: '2.0.0' },
+        'export const version = "host-only";',
+      );
+      await builder.build(builder.environments.client!);
+
+      expect(createRequire(import.meta.url)(join(root, 'dist/runtime.cjs')).version).toBe(
+        '2.7.16:nested',
+      );
+      expect(onAnalysisComplete).toHaveBeenCalledTimes(withHook ? 1 : 0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+    },
+  );
+
   it('rejects publication if preparation completed during a filtered strict build', async () => {
     const root = fixture('2.7.16');
     writeFileSync(join(root, 'entry.js'), 'export {version} from "./plain.js";');
@@ -324,6 +393,92 @@ describe('Vite final configuration', () => {
     },
     6000,
   );
+
+  it('reuses watch rules for unrelated files and recovers a restored dependency manifest', async () => {
+    const root = fixture('2.7.16');
+    const legacy = writeModule(
+      root,
+      'legacy',
+      {
+        name: 'legacy',
+        version: '1.0.0',
+        dependencies: { helper: '^1' },
+        peerDependencies: { vue: '^2' },
+      },
+      'import {version as peer} from "vue"; import {version as helper} from "helper"; export const version = peer + ":" + helper;',
+    );
+    writeModule(
+      legacy,
+      'helper',
+      { name: 'helper', version: '1.0.0' },
+      'export const version = "nested";',
+    );
+    const legacyManifest = join(legacy, 'package.json');
+    const original = readFileSync(legacyManifest, 'utf8');
+    const entry = join(root, 'entry.js');
+    const output = join(root, 'dist/runtime.cjs');
+    const hostLogger = createLogger('info');
+    const info = vi.spyOn(hostLogger, 'info').mockImplementation(() => undefined);
+    const counts = () =>
+      info.mock.calls.flatMap(([message]) => {
+        const count = message.match(/Preparation timings: .*?analysisPasses: (\d+)/s);
+        return count ? [Number(count[1])] : [];
+      });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const watcher = await build({
+      root,
+      configFile: false,
+      customLogger: hostLogger,
+      plugins: [plugin({ dependencies: ['legacy'], offline: true, strict: true, debug: true })],
+      build: {
+        lib: { entry, formats: ['cjs'], fileName: () => 'runtime.cjs' },
+        watch: { chokidar: { usePolling: true, interval: 30 }, buildDelay: 25 },
+      },
+    });
+    if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
+    const require = createRequire(import.meta.url);
+    let stage: 'initial' | 'source' | 'broken' | 'restored' = 'initial';
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let edit: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('Watch stopped at ' + stage)), 5000);
+        watcher.on('event', (event) => {
+          if (event.code === 'ERROR') {
+            if (stage !== 'broken' || !event.error.message.includes('DEPENDENCY_NOT_FOUND'))
+              return reject(event.error);
+            stage = 'restored';
+            edit = setTimeout(() => writeFileSync(legacyManifest, original), 120);
+          }
+          if (event.code !== 'END') return undefined;
+          delete require.cache[output];
+          const artifact = require(output) as { version: string; edited?: boolean };
+          if (artifact.version !== '2.7.16:nested')
+            return reject(new Error('Unexpected artifact: ' + artifact.version));
+          if (stage === 'restored' && counts().at(-1) === 3) return resolve();
+          if (stage === 'initial') {
+            stage = 'source';
+            edit = setTimeout(() => {
+              writeModule(root, 'helper', { name: 'helper', version: '2.0.0' }, 'export {};');
+              writeFileSync(entry, 'export {version} from "legacy"; export const edited = true;');
+            }, 120);
+          } else if (stage === 'source' && artifact.edited) {
+            if (counts().at(-1) !== 1)
+              return reject(new Error('An unrelated edit reanalyzed dependency rules'));
+            stage = 'broken';
+            edit = setTimeout(() => writeFileSync(legacyManifest, '{'), 120);
+          }
+          return undefined;
+        });
+      });
+      expect(counts()).toEqual([1, 3]);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(edit);
+      clearTimeout(timeout);
+      await watcher.close();
+    }
+  }, 8_000);
 
   it.each(['shared environments', 'custom callback'] as const)(
     'refreshes cached watch resolutions with %s',

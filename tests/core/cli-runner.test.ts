@@ -541,6 +541,77 @@ describe('doctor and prepare commands', () => {
     expect(JSON.parse(stdout).timings.counts.manifestReads).toBeGreaterThan(0);
   });
 
+  it.each(['flat', 'nested'] as const)(
+    'prepares strict offline aliases without report lookups in a %s installation',
+    async (layout) => {
+      writeAlias();
+      const legacy = join(root, 'node_modules/legacy');
+      const children = Object.fromEntries(
+        Array.from({ length: 200 }, (_, index) => [`child-${index}`, '^1']),
+      );
+      writeFileSync(
+        join(legacy, 'package.json'),
+        JSON.stringify({
+          name: 'legacy',
+          version: '1.0.0',
+          dependencies: children,
+          peerDependencies: { vue: '^2' },
+        }),
+      );
+      for (const name of Object.keys(children)) {
+        const parent = layout === 'nested' ? legacy : root;
+        const child = join(parent, 'node_modules', name);
+        mkdirSync(child, { recursive: true });
+        writeFileSync(join(child, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+      }
+      const options = {
+        dependencies: ['legacy'],
+        projectRoot: root,
+        packageManager: 'npm' as const,
+        registry: 'https://unused.invalid',
+        offline: true,
+        strict: true,
+      };
+      const resolver = await createResolver(options);
+      expect(
+        await runCli(
+          [
+            'prepare',
+            'legacy',
+            '--root',
+            root,
+            '--package-manager',
+            options.packageManager,
+            '--registry',
+            options.registry,
+            '--offline',
+            '--strict',
+            '--json',
+            '--timings',
+          ],
+          output,
+        ),
+      ).toBe(0);
+      const report = JSON.parse(stdout) as {
+        activeAliases: ReturnType<typeof resolver.getAliasPathMappings>;
+        aliases: NonNullable<ReturnType<typeof resolver.getAnalysisResult>>['aliasMappings'];
+        diagnostics: ResolverDiagnostic[];
+        timings: ReturnType<typeof resolver.getTimings>;
+      };
+      expect(report.activeAliases).toEqual(resolver.getAliasPathMappings());
+      expect(report.aliases).toEqual(resolver.getAnalysisResult()?.aliasMappings);
+      expect(report.diagnostics).toEqual([]);
+      expect(report.timings.counts).toMatchObject({
+        analysisPasses: 1,
+        registryRequests: 0,
+        packageManagerRuns: 0,
+      });
+      const probes = resolver.getTimings().counts.lookupProbes;
+      if (layout === 'flat') expect(report.timings.counts.lookupProbes).toBe(probes);
+      else expect(probes - report.timings.counts.lookupProbes).toBeGreaterThanOrEqual(200);
+    },
+  );
+
   it('rejects a preview plan option before resolver or CLI preparation can install', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
     const adapter = vi.spyOn(packageManager, 'createPackageManagerAdapter');
