@@ -269,7 +269,7 @@ Vite 的隐式 projectRoot 使用最终配置的 root，支持其他 config 钩�
 - Vite 4.0 的原生 SSR 预构建在混用 Vue 2 的 ESM / CommonJS 入口时会产生独立实例，插件也受此限制；此场景建议使用 Vite 5 或更新版本。包的条件导出由 Vite 解析，插件不强制合并本来就不同的导出入口。
 - Webpack 5 继续使用 beforeResolve；默认初始化失败会记录错误并继续编译，strict=true 时错误会交给编译器。
 - 已安装的 optionalDependencies 会参与运行时依赖图。可选 peer 的版本不兼容只会产生告警。
-- workspace 根目录通过 dependencies、devDependencies 或 optionalDependencies 声明的 alias 均可离线复用，前提是从宿主实际可见的安装包名正确、版本满足目标 peer。本地同名目录遮蔽根 alias 时，按本地实际身份与版本判断，不直接复用被遮蔽的根安装。
+- workspace 根目录通过 dependencies、devDependencies 或 optionalDependencies 声明的 alias 均可离线复用，前提是从宿主实际可见的安装包名正确、版本满足目标 peer。本地同名目录遮蔽根 alias 时，以宿主可见的安装为准。宿主与 workspace 根同时声明同一个 alias，且各自解析到目标包的不同安装时，会报告 `AMBIGUOUS_ALIAS_SCOPE` 并跳过该目标包的重定向规划。
 - workspace 的真实路径与 node_modules 链接均参与匹配。相同物理 importer 匹配多个不同 alias 时报告 AMBIGUOUS_IMPORTER，不按名称随意选择；strict=true 时中止该请求。
 - 消费方与 alias 都声明同一个 peer 时，已重定向的 provider 参与选版和最终校验。alias 与实际重定向的 provider 不兼容时报告 `ALIAS_PEER_UNSATISFIED`，严格模式下拒绝初始化。多个消费方需要不同的兼容 provider 时，会报告 `AMBIGUOUS_IMPORTER`。校验按实际导入路径应用 include/exclude 规则。
 - 普通共享包若声明了相关 peer，且配置入口为同一物理实例带来不同的有效 provider，会产生 SHARED_PEER_CONTEXT 告警。它检查已配置入口可达的安装图，包括宿主直连依赖与重定向子树共用同一物理实例的情形。显式 include/exclude 仍然生效。宽泛的 peer 范围不能证明业务一定出错，因此该告警不会使 strict=true 初始化失败；需要跨运行时共享的包应明确配置解析范围，或隔离安装实例。

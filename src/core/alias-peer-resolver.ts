@@ -11,7 +11,7 @@ import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
 import { satisfies } from '../utils/semver';
 import { matchesProvider, resolveDependencyRequirement } from '../utils/version-spec';
-import { createWorkspaceDetector } from './workspace-detector';
+import type { WorkspaceDetector } from './workspace-detector';
 import type { RegistryClient } from './registry-client';
 import { createDirectoryScopeMatcher } from './scope-paths';
 
@@ -97,17 +97,17 @@ export async function planAliasPeerLinks(
   options: ResolvedOptions,
   registry: RegistryClient,
   lookupConsumers: ConsumerPeerLookup,
-  watchFiles?: Set<string>,
+  workspace: WorkspaceDetector,
+  watchFiles: Set<string>,
 ): Promise<AliasPeerLinks> {
   const diagnostics: ResolverDiagnostic[] = [];
   const consumerMismatches = new Set<PlannedAlias>();
   const conflictingAliases = new Set<string>();
   const mappings = plans.map(({ mapping }) => mapping);
   const readManifest = (directory: string) => {
-    watchFiles?.add(join(canonicalPath(directory), 'package.json'));
+    watchFiles.add(join(canonicalPath(directory), 'package.json'));
     return readPackageJsonCached(directory);
   };
-  const workspace = createWorkspaceDetector(options.projectRoot, watchFiles);
   const workspaceRoot = workspace.getWorkspaceRoot();
   const manifests = new Map<AliasMapping, PackageJson>();
   const installedPaths = new Map<AliasMapping, string>();
