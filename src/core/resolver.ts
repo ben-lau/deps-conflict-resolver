@@ -838,9 +838,9 @@ export class DepsConflictResolver {
       }
       report.success &&= result.success;
       for (const key of ['installed', 'reused', 'failed', 'errors'] as const) {
-        report[key] = [...new Set([...report[key], ...(result[key] ?? [])])];
+        report[key] = [...new Set([...report[key], ...result[key]])];
       }
-      for (const aliasName of result.failed ?? []) {
+      for (const aliasName of result.failed) {
         blocked.add(aliasName);
         this.draft.installDiagnostics.push({
           code: 'ALIAS_INSTALL_FAILED',
@@ -852,10 +852,10 @@ export class DepsConflictResolver {
         });
       }
 
-      const verified = this.filterCompletedMappings(planned, result, false);
+      const verified = this.filterCompletedMappings(planned, result);
       const requiresReanalysis =
-        (result.installed?.length ?? 0) > 0 ||
-        (result.failed?.length ?? 0) > 0 ||
+        result.installed.length > 0 ||
+        result.failed.length > 0 ||
         verified.some(({ installSpec }) => installSpec);
       if (!requiresReanalysis) {
         this.setActiveAliasMappings(verified, blocked);
@@ -898,10 +898,17 @@ export class DepsConflictResolver {
         )
           fresh.push(mapping);
       }
-      this.setActiveAliasMappings(
-        fresh.filter((mapping) => !mapping.installSpec && !blocked.has(mapping.aliasName)),
-        blocked,
+      const active = fresh.filter(
+        (mapping) => !mapping.installSpec && !blocked.has(mapping.aliasName),
       );
+      if (report.success) {
+        // The rebuilt graph can verify an existing alias absent from the plan.
+        const reported = new Set([...report.installed, ...report.reused]);
+        for (const { aliasName } of active) {
+          if (!reported.has(aliasName)) report.reused.push(aliasName);
+        }
+      }
+      this.setActiveAliasMappings(active, blocked);
       if (!report.success || pending.length === 0) return;
     }
   }
@@ -1059,7 +1066,6 @@ export class DepsConflictResolver {
     const completed = this.filterCompletedMappings(
       this.draft.analysis!.aliasMappings,
       this.draft.installation,
-      true,
     );
     await this.runPreparationHook(() => hook.call(this.hooks, structuredClone(completed)));
     // A hook can queue more preparation work while the lock is released.
@@ -1138,38 +1144,12 @@ export class DepsConflictResolver {
     for (const warning of warnings) logger.warn(warning);
   }
 
-  /**
-   * Select only mappings whose installer outcome explicitly proved reuse or
-   * installation. Hook callers retain the pre-Task-9 compatibility fallback
-   * for old installer results that omitted `reused`.
-   */
   private filterCompletedMappings(
     aliasMappings: AliasMapping[],
-    aliasResult: {
-      success?: boolean;
-      installed?: string[];
-      reused?: string[];
-      failed?: string[];
-    },
-    allowLegacyReuse: boolean,
+    { installed, reused, failed }: InstallReport,
   ): AliasMapping[] {
-    const failedAliases = new Set(aliasResult.failed ?? []);
-    const successfulAliases = new Set([
-      ...(aliasResult.installed ?? []),
-      ...(aliasResult.reused ?? []),
-    ]);
-
-    // Older installer implementations did not expose `reused`. The hook
-    // remains compatible with that result shape, but runtime rules do not
-    // infer success from installSpec and therefore stay fail-closed.
-    if (allowLegacyReuse && aliasResult.success !== false) {
-      for (const mapping of aliasMappings) {
-        if (mapping.installSpec === '' && !failedAliases.has(mapping.aliasName)) {
-          successfulAliases.add(mapping.aliasName);
-        }
-      }
-    }
-
+    const failedAliases = new Set(failed);
+    const successfulAliases = new Set([...installed, ...reused]);
     return aliasMappings.filter(
       (mapping) =>
         successfulAliases.has(mapping.aliasName) && !failedAliases.has(mapping.aliasName),

@@ -61,6 +61,7 @@ vi.mock('../../src/core/package-installer', () => ({
     installAliases: vi.fn().mockResolvedValue({
       success: true,
       installed: [],
+      reused: [],
       failed: [],
       errors: [],
     }),
@@ -121,6 +122,7 @@ describe('DepsConflictResolver', () => {
       const installAliases = vi.fn().mockResolvedValue({
         success: true,
         installed: [],
+        reused: [],
         failed: [],
         errors: [],
       });
@@ -170,6 +172,7 @@ describe('DepsConflictResolver', () => {
       const installAliases = vi.fn().mockResolvedValue({
         success: true,
         installed: [],
+        reused: [],
         failed: [],
         errors: [],
       });
@@ -237,6 +240,7 @@ describe('DepsConflictResolver', () => {
         installAliases: vi.fn().mockResolvedValue({
           success: true,
           installed: [],
+          reused: [],
           failed: [],
           errors: [],
         }),
@@ -373,6 +377,7 @@ describe('DepsConflictResolver', () => {
       const installAliases = vi.fn().mockRejectedValueOnce(error).mockResolvedValue({
         success: true,
         installed: [],
+        reused: [],
         failed: [],
         errors: [],
       });
@@ -747,6 +752,7 @@ describe('DepsConflictResolver', () => {
         installAliases: vi.fn().mockResolvedValue({
           success: false,
           installed: [],
+          reused: [],
           failed: ['aliased-vue1'],
           errors: ['install failed'],
         }),
@@ -925,52 +931,6 @@ describe('DepsConflictResolver', () => {
       } finally {
         await fs.rm(projectRoot, { recursive: true, force: true });
       }
-    });
-
-    it('should infer reused mappings for an old installer result without reused', async () => {
-      const reusedMapping: AliasMapping = {
-        originalName: 'vue',
-        aliasName: 'aliased-vue2',
-        installSpec: '',
-        resolvedVersion: '2.7.16',
-        usedBy: ['legacy-package'],
-        allDependents: ['legacy-package'],
-      };
-      const installedMapping: AliasMapping = {
-        originalName: 'vue',
-        aliasName: 'aliased-vue3',
-        installSpec: 'aliased-vue3@npm:vue@3.7.0',
-        resolvedVersion: '3.7.0',
-        usedBy: ['modern-package'],
-        allDependents: ['modern-package'],
-      };
-      const analysisResult: AnalysisResult = {
-        analyzedDependencies: new Map(),
-        peerConflicts: [],
-        aliasMappings: [reusedMapping, installedMapping],
-        missingFirstLevelPeers: [],
-      };
-      const { createDependencyAnalyzer } = await import('../../src/core/dependency-analyzer');
-      const { createPackageInstaller } = await import('../../src/core/package-installer');
-      vi.mocked(createDependencyAnalyzer).mockReturnValue({
-        analyze: vi.fn().mockResolvedValue(analysisResult),
-      } as never);
-      vi.mocked(createPackageInstaller).mockReturnValue({
-        installAliases: vi.fn().mockResolvedValue({
-          installed: ['aliased-vue3'],
-          failed: [],
-          errors: [],
-        }),
-      } as never);
-      const onInstallComplete = vi.fn();
-      const resolver = new DepsConflictResolver(
-        { dependencies: ['vue'], autoInstall: true },
-        { onInstallComplete },
-      );
-
-      await expect(resolver.initialize()).resolves.toBeUndefined();
-
-      expect(onInstallComplete).toHaveBeenCalledWith([reusedMapping, installedMapping]);
     });
   });
 });

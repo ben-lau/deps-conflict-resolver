@@ -258,10 +258,50 @@ describe('project preparation and published rules', () => {
       return result;
     });
 
-    const resolver = await createResolver(options);
+    const onInstallComplete = vi.fn();
+    const resolver = await createResolver(options, { onInstallComplete });
     expect(resolver.getAnalysisResult()?.aliasMappings[0]?.resolvedVersion).toBe('2.7.16');
     expect(install).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onInstallComplete).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ resolvedVersion: '2.7.16' }),
+    ]);
+  });
+
+  it('reports an alias that becomes reusable during successful installation', async () => {
+    const { root, options, install } = fixture();
+    const consumer = join(root, 'node_modules/b');
+    manifest(consumer, { name: 'b', version: '1.0.0', peerDependencies: { vue: '^3' } });
+    const perform = install.getMockImplementation()!;
+    install.mockImplementationOnce(async (specs) => {
+      const result = await perform(specs);
+      const host = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as PackageJson;
+      host.dependencies = { ...host.dependencies, vue27: 'npm:vue@2.7.16' };
+      writeFileSync(join(root, 'package.json'), JSON.stringify(host));
+      manifest(join(root, 'node_modules/vue27'), { name: 'vue', version: '2.7.16' });
+      manifest(consumer, { name: 'b', version: '1.0.0', peerDependencies: { vue: '2.7.16' } });
+      return result;
+    });
+
+    const onInstallComplete = vi.fn();
+    const resolver = await createResolver(
+      { ...options, dependencies: ['a', 'b'] },
+      {
+        onInstallComplete,
+      },
+    );
+    expect(install).toHaveBeenCalledExactlyOnceWith(['aliased-vue2@npm:vue@2.6.14']);
+    expect(resolver.resolveModule('vue', join(consumer, 'index.js'))).toBe('vue27');
+    expect(resolver.getInstallResult()).toMatchObject({
+      success: true,
+      installed: ['aliased-vue2'],
+      reused: ['vue27'],
+      failed: [],
+    });
+    expect(onInstallComplete).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ aliasName: 'aliased-vue2' }),
+      expect.objectContaining({ aliasName: 'vue27' }),
+    ]);
   });
 
   it.each([false, true])(
