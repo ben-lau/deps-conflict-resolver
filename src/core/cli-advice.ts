@@ -44,9 +44,13 @@ const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
 };
 
 export function diagnoseNextSteps(diagnostics: readonly ResolverDiagnostic[]) {
+  const seen = new Set<string>();
   return diagnostics.flatMap(({ code, packageName }) => {
     const message = actions[code];
-    return message ? [{ code, packageName, message }] : [];
+    const key = code + '\0' + packageName;
+    if (!message || seen.has(key)) return [];
+    seen.add(key);
+    return [{ code, packageName, message }];
   });
 }
 

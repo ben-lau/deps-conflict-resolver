@@ -226,10 +226,9 @@ export async function runCli(
           );
         }
       }
-      const actionLines = report.actions.map(
-        ({ packageName, code, message }) => `  ${packageName} [${code}] ${message}\n`,
-      );
-      for (const line of new Set(actionLines)) output.stdout(line);
+      for (const { packageName, code, message } of report.actions) {
+        output.stdout(`  ${packageName} [${code}] ${message}\n`);
+      }
       if (suggestedConfig) {
         if (writtenConfig) output.stdout('Wrote resolver options to ' + writtenConfig + '\n');
         else
@@ -237,12 +236,16 @@ export async function runCli(
             'Suggested resolver options\n' + JSON.stringify(suggestedConfig, null, 2) + '\n',
           );
         output.stdout(
-          'If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict. Resolve any reported errors before using these options with offline: true and strict: true in the bundler.\n',
+          [
+            'Review the suggested entries and keep any existing includeRedirects and excludeRedirects rules.',
+            'Check the reviewed config with deps-conflict-resolver doctor --config <options.json> --offline --strict.',
+            'If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict, then rerun doctor.',
+            'Resolve any reported errors and verify a build with the same config, using offline: true and strict: true.',
+            '',
+          ].join('\n'),
         );
       } else if (command === 'init') {
-        output.stdout(
-          'No dependency conflicts requiring a resolver configuration were identified.\n',
-        );
+        output.stdout('No entry packages were suggested from the installed manifests.\n');
       }
       if (report.timings) output.stdout(JSON.stringify(report.timings, null, 2) + '\n');
     }
