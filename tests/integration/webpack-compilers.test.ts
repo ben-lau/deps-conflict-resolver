@@ -166,13 +166,22 @@ it('uses the explicit project root and exposes its analysis and aliases on a sin
 
 function startWatch(compiler: webpack.Compiler) {
   const events = new EventEmitter();
-  const next = async () => {
-    const [error, stats] = (await once(events, 'build', {
-      signal: AbortSignal.timeout(4_000),
-    })) as [Error | undefined, webpack.Stats | undefined];
-    if (error || !stats) throw error ?? new Error('Missing watch compilation stats');
-    expectSuccessful(stats);
-    return stats;
+  const changedFiles = new WeakMap<webpack.Compilation, Set<string>>();
+  compiler.hooks.thisCompilation.tap('RecordWatchInputs', (compilation) => {
+    changedFiles.set(compilation, new Set(compiler.modifiedFiles));
+  });
+  const next = async (file?: string) => {
+    const signal = AbortSignal.timeout(4_000);
+    for (;;) {
+      const [error, stats] = (await once(events, 'build', { signal })) as [
+        Error | undefined,
+        webpack.Stats | undefined,
+      ];
+      if (error || !stats) throw error ?? new Error('Missing watch compilation stats');
+      expectSuccessful(stats);
+      // An earlier poll may have queued a build before the file changed.
+      if (!file || changedFiles.get(stats.compilation)?.has(file)) return stats;
+    }
   };
   const watching = compiler.watch({ aggregateTimeout: 20, poll: 30 }, (error, stats) =>
     events.emit('build', error, stats),
@@ -215,14 +224,15 @@ it('refreshes and closes one watch while another keeps its subscriptions and cac
 
     // Let Watchpack establish its timestamp baseline before editing a manifest.
     await setTimeout(100);
-    const refreshed = firstWatch.next();
+    const refreshed = firstWatch.next(join(first, 'node_modules', 'legacy', 'package.json'));
     setLegacyPeer(first, '^3');
     await refreshed;
     expect(readBundle(first)).toEqual({ host: '3.1.0', legacy: '3.1.0' });
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '2.7.17' });
 
-    const sourceBuild = secondWatch.next();
-    writeFileSync(join(second, 'entry.cjs'), entrySource + '\nmodule.exports.edited = true;');
+    const entry = join(second, 'entry.cjs');
+    const sourceBuild = secondWatch.next(entry);
+    writeFileSync(entry, entrySource + '\nmodule.exports.edited = true;');
     const stats = await sourceBuild;
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '2.7.17', edited: true });
     const modules = stats.toJson({ all: false, modules: true, cachedModules: true }).modules;
@@ -232,7 +242,9 @@ it('refreshes and closes one watch while another keeps its subscriptions and cac
 
     await close(firstWatch.watching);
     await setTimeout(100);
-    const secondRefreshed = secondWatch.next();
+    const secondRefreshed = secondWatch.next(
+      join(second, 'node_modules', 'legacy', 'package.json'),
+    );
     setLegacyPeer(second, '^3');
     await secondRefreshed;
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '3.2.0', edited: true });

@@ -263,18 +263,9 @@ describe('DepsConflictResolver', () => {
           importerPaths: ['/test/project/node_modules/legacy-package'],
         },
       ]);
-      const resolveModule = vi.fn().mockReturnValue('aliased-vue2');
-      const clear = vi.fn(() => resolveModule.mockReturnValue(null));
       const analyze = vi.fn().mockResolvedValue(analysisResult);
       const { createDependencyAnalyzer } = await import('../../src/core/dependency-analyzer');
-      const { createAliasManager } = await import('../../src/core/alias-manager');
       vi.mocked(createDependencyAnalyzer).mockReturnValue({ analyze } as never);
-      vi.mocked(createAliasManager).mockReturnValue({
-        initFromMappings: vi.fn(),
-        clear,
-        resolveModule,
-        getAliasPathMappings: vi.fn().mockReturnValue([]),
-      } as never);
 
       const resolver = new DepsConflictResolver(
         { dependencies: ['vue'], autoInstall: false },
@@ -284,7 +275,8 @@ describe('DepsConflictResolver', () => {
       await expect(resolver.initialize()).rejects.toBe(error);
 
       expect(resolver.getAnalysisResult()).toBeNull();
-      expect(clear).toHaveBeenCalledTimes(1);
+      expect(resolver.getInstallResult()).toBeNull();
+      expect(resolver.getDiagnostics()).toEqual([]);
       expect(
         resolver.resolveModule('vue', '/test/project/node_modules/legacy-package/index.js'),
       ).toBeNull();
@@ -303,8 +295,6 @@ describe('DepsConflictResolver', () => {
           importerPaths: ['/test/project/node_modules/legacy-package'],
         },
       ]);
-      const resolveModule = vi.fn().mockReturnValue('aliased-vue2');
-      const clear = vi.fn(() => resolveModule.mockReturnValue(null));
       const analyze = vi
         .fn()
         .mockResolvedValueOnce(analysisResult)
@@ -317,15 +307,8 @@ describe('DepsConflictResolver', () => {
         errors: [],
       });
       const { createDependencyAnalyzer } = await import('../../src/core/dependency-analyzer');
-      const { createAliasManager } = await import('../../src/core/alias-manager');
       const { createPackageInstaller } = await import('../../src/core/package-installer');
       vi.mocked(createDependencyAnalyzer).mockReturnValue({ analyze } as never);
-      vi.mocked(createAliasManager).mockReturnValue({
-        initFromMappings: vi.fn(),
-        clear,
-        resolveModule,
-        getAliasPathMappings: vi.fn().mockReturnValue([]),
-      } as never);
       vi.mocked(createPackageInstaller).mockReturnValue({ installAliases } as never);
 
       const resolver = new DepsConflictResolver({ dependencies: ['vue'] });
@@ -333,7 +316,8 @@ describe('DepsConflictResolver', () => {
       await expect(resolver.initialize()).rejects.toBe(error);
 
       expect(resolver.getAnalysisResult()).toBeNull();
-      expect(clear).toHaveBeenCalledTimes(1);
+      expect(resolver.getInstallResult()).toBeNull();
+      expect(resolver.getDiagnostics()).toEqual([]);
       expect(
         resolver.resolveModule('vue', '/test/project/node_modules/legacy-package/index.js'),
       ).toBeNull();

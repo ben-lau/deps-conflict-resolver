@@ -444,6 +444,32 @@ describe('project preparation and published rules', () => {
     expect(resolver.getAnalysisResult()?.aliasMappings[0]?.resolvedVersion).toBe('2.7.16');
   });
 
+  it('reports the installation that completed before an observing refresh moved its consumer', async () => {
+    const { root, options, install } = fixture();
+    const consumer = join(root, 'node_modules/a');
+    const moved = join(root, 'moved-consumer');
+    const perform = install.getMockImplementation()!;
+    let refresh: Promise<void> | undefined;
+    install.mockImplementationOnce(async (specs) => {
+      const result = await perform(specs);
+      refresh = withProjectPreparation(getProjectPreparation(root), async (markChanged) => {
+        markChanged();
+        renameSync(consumer, moved);
+        symlinkSync(moved, consumer, 'junction');
+      });
+      return result;
+    });
+    const onInstallComplete = vi.fn();
+    const resolver = await createResolver(options, { onInstallComplete });
+    await refresh;
+
+    expect(onInstallComplete).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ importerPaths: [consumer] }),
+    ]);
+    expect(resolver.getAnalysisResult()?.aliasMappings[0]?.importerPaths).toEqual([moved]);
+    expect(resolver.resolveModule('vue', join(moved, 'index.js'))).toBe('aliased-vue2');
+  });
+
   it('waits for a writer started by an installation notification before returning', async () => {
     const { root, options, install } = fixture();
     manifest(root, {
