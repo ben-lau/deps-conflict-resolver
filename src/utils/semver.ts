@@ -126,6 +126,6 @@ export function generateAliasName(packageName: string, version: string, prefix =
 
 export function aliasNameStem(packageName: string, prefix: string): string {
   const stem = prefix + packageName.replace(/^@/, '').replace(/\//g, '-');
-  // A scope can start with '.' or '_' even though an unscoped alias cannot.
-  return /^[._]/.test(stem) ? DEFAULT_ALIAS_PREFIX + stem : stem;
+  // Unscoped names cannot start with '.' or '_'. Installers may read '-' as a flag.
+  return /^[._-]/.test(stem) ? DEFAULT_ALIAS_PREFIX + stem : stem;
 }
