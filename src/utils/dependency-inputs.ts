@@ -1,6 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, promises, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  promises,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { directPathMatches } from './dependency-input-paths';
 
 type Value = string | boolean | undefined;
@@ -165,6 +173,19 @@ function hasDirectoryEntry(path: string): boolean {
 /** A dangling link still occupies its installation slot. */
 export function observedDirectoryEntry(path: string): boolean {
   return observe(path, hasDirectoryEntry);
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path);
+  } catch (error) {
+    if (isMissing(error) || (error as NodeJS.ErrnoException).code === 'EINVAL') return undefined;
+    throw error;
+  }
+}
+
+export function observedLinkTarget(path: string): string | undefined {
+  return observe(path, linkTarget);
 }
 
 function lookupStat(path: string) {

@@ -1705,6 +1705,10 @@ describe('resolution correctness with installed packages', () => {
         expect.arrayContaining([metadata, join(vueSource, 'package.json')]),
       );
 
+      const workspaceFile = join(root, 'pnpm-workspace.yaml');
+      writeFileSync(workspaceFile, 'packages: [packages/legacy]\n');
+      await expect(createResolver(options)).rejects.toMatchObject(unresolved);
+      writeFileSync(workspaceFile, 'packages: [packages/*]\n');
       writeFileSync(join(vueSource, 'package.json'), JSON.stringify({ ...vue, version: '3.5.1' }));
       await expect(createResolver(options)).rejects.toMatchObject(unresolved);
     },
@@ -1735,6 +1739,65 @@ describe('resolution correctness with installed packages', () => {
         expect.objectContaining({ code: 'WORKSPACE_PEER_UNVERIFIED', importerPaths: [legacy] }),
       ],
     });
+  });
+
+  it.each([
+    { layout: 'pnpm', location: 'vendor/provider', patterns: ['packages/*'] },
+    {
+      layout: 'pnpm',
+      location: 'packages/provider',
+      patterns: ['packages/*', '!./packages/provider'],
+    },
+    { layout: 'npm', location: 'vendor/provider', patterns: ['packages/*'] },
+    { layout: 'yarn', location: 'vendor/provider', patterns: ['packages/*'] },
+  ])(
+    'checks that a linked $layout provider at $location belongs to the workspace',
+    async ({ layout, location, patterns }) => {
+      const root = project({
+        dependencies: { legacy: '1.0.0', provider: 'file:./' + location },
+        ...(layout !== 'pnpm' && { workspaces: { packages: patterns } }),
+      });
+      if (layout === 'pnpm') {
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), JSON.stringify({ packages: patterns }));
+      }
+      if (layout === 'yarn') writeFileSync(join(root, 'yarn.lock'), '');
+      pkg(root, 'legacy', { peerDependencies: { provider: 'workspace:*' } });
+      const provider = join(root, location);
+      mkdirSync(provider, { recursive: true });
+      writeFileSync(join(provider, 'package.json'), '{"name":"provider","version":"1.0.0"}');
+      symlinkSync(provider, join(root, 'node_modules/provider'), 'junction');
+      const options = { ...baseOptions(root), offline: true, strict: true };
+
+      await expect(createResolver(options)).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({ code: 'WORKSPACE_PEER_UNVERIFIED', packageName: 'provider' }),
+        ],
+      });
+
+      if (layout === 'pnpm') {
+        writeFileSync(join(root, 'pnpm-workspace.yaml'), JSON.stringify({ packages: [location] }));
+      } else {
+        const file = join(root, 'package.json');
+        const manifest = JSON.parse(readFileSync(file, 'utf8')) as PackageJson;
+        writeFileSync(file, JSON.stringify({ ...manifest, workspaces: [location] }));
+      }
+      expect((await createResolver(options)).getDiagnostics()).toEqual([]);
+    },
+  );
+
+  it('preserves a workspace member installed through its declared symbolic directory', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', provider: 'workspace:*' } });
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
+    pkg(root, 'legacy', { peerDependencies: { provider: 'workspace:*' } });
+    const provider = join(root, 'local/provider');
+    mkdirSync(provider, { recursive: true });
+    writeFileSync(join(provider, 'package.json'), '{"name":"provider","version":"1.0.0"}');
+    mkdirSync(join(root, 'packages'));
+    symlinkSync(provider, join(root, 'packages/provider'), 'junction');
+    symlinkSync(join(root, 'packages/provider'), join(root, 'node_modules/provider'), 'junction');
+
+    const resolver = await createResolver({ ...baseOptions(root), offline: true, strict: true });
+    expect(resolver.getDiagnostics()).toEqual([]);
   });
 
   it('requires a compatible peer to be visible from a linked entry', async () => {

@@ -1,4 +1,5 @@
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
+import picomatch from 'picomatch';
 import { parse as parseYaml } from 'yaml';
 import { createLogger } from '../utils/logger';
 import {
@@ -8,8 +9,9 @@ import {
   iterateParentDirs,
   readPackageJsonCached,
   relativeWithinDirectory,
+  type PackageLookupTrace,
 } from '../utils/fs';
-import { observedReadText } from '../utils/dependency-inputs';
+import { observedLinkTarget, observedReadText } from '../utils/dependency-inputs';
 import { isValidRange, isValidVersion } from '../utils/semver';
 import { parseNpmAlias } from '../utils/version-spec';
 import type {
@@ -41,6 +43,35 @@ function isInsideWorkspace(root: string, directory: string): boolean {
 function isWorkspaceSource(root: string, directory: string): boolean {
   const location = relativeWithinDirectory(root, directory);
   return location !== undefined && !location.split(sep).includes('node_modules');
+}
+
+type WorkspaceMatch = (path: string) => boolean;
+
+function compileWorkspacePatterns(patterns: unknown, reinclude: boolean): WorkspaceMatch {
+  const included: WorkspaceMatch[] = [];
+  let excluded: WorkspaceMatch[] = [];
+  if (Array.isArray(patterns) && patterns.every((pattern) => typeof pattern === 'string')) {
+    for (const pattern of patterns) {
+      const { prefix, negated } = picomatch.scan(pattern);
+      const location = posix
+        .normalize(pattern.slice(prefix.length).replace(/^\/+/, ''))
+        .replace(/\/$/, '');
+      if (!location || location === '.') continue;
+      const matches = picomatch(location, { nonegate: true });
+      if (negated) excluded.push(matches);
+      else {
+        included.push(matches);
+        // npm allows a later declaration to remove a preceding exclusion.
+        if (reinclude) excluded = excluded.filter((exclude) => !exclude(location));
+      }
+    }
+  }
+  return (path) => included.some((match) => match(path)) && !excluded.some((match) => match(path));
+}
+
+interface InjectedSource {
+  path: string;
+  member: boolean;
 }
 
 /**
@@ -84,7 +115,8 @@ function extractAliasesFromDeps(
  */
 export class WorkspaceDetector {
   private readonly workspaceByDirectory = new Map<string, WorkspaceDetectionResult>();
-  private readonly injectedSourcesByRoot = new Map<string, Map<string, string | null>>();
+  private readonly injectedSourcesByRoot = new Map<string, Map<string, InjectedSource | null>>();
+  private readonly workspaceMatches = new Map<string, WorkspaceMatch>();
 
   constructor(
     private readonly projectRoot: string,
@@ -104,6 +136,7 @@ export class WorkspaceDetector {
   reset(): void {
     this.workspaceByDirectory.clear();
     this.injectedSourcesByRoot.clear();
+    this.workspaceMatches.clear();
   }
 
   /**
@@ -212,12 +245,17 @@ export class WorkspaceDetector {
     const relativePath = /^\.{1,2}[/\\]/.test(spec);
     if (!relativePath && !['', '*', '^', '~'].includes(spec)) return null;
 
-    const installed = findPackagePath(packageName, importer);
+    const trace: Partial<PackageLookupTrace> = {};
+    const installed = findPackagePath(packageName, importer, undefined, trace);
     if (!installed) return null;
     const owner = canonicalPath(importer);
     const workspace = this.detectWorkspace(owner);
     const provider = canonicalPath(installed);
-    const source = this.findWorkspaceSource(provider, workspace);
+    const source = this.findWorkspaceSource(
+      provider,
+      workspace,
+      trace.manifest && dirname(trace.manifest),
+    );
     if (!source) return null;
     if (relativePath) {
       const declaringSource = this.findWorkspaceSource(owner, workspace);
@@ -234,34 +272,89 @@ export class WorkspaceDetector {
   private findWorkspaceSource(
     directory: string,
     workspace: WorkspaceDetectionResult,
+    slot?: string,
   ): string | null {
     const root = workspace.workspaceRoot;
     if (!root || !isInsideWorkspace(root, directory)) return null;
     if (isWorkspaceSource(root, directory)) {
-      return this.detectWorkspace(directory).workspaceRoot === root ? directory : null;
+      if (this.detectWorkspace(directory).workspaceRoot !== root) return null;
+      if (this.isWorkspaceMember(root, workspace.workspaceType, directory)) return directory;
+      if (!slot || slot === directory) return null;
+      // A package manager can link to the declared member through a symbolic directory.
+      let link: string | undefined;
+      try {
+        link = observedLinkTarget(slot);
+      } catch {
+        return null;
+      }
+      const declared = link ? resolve(dirname(slot), link) : slot;
+      return this.isWorkspaceMember(root, workspace.workspaceType, declared) &&
+        canonicalPath(declared) === directory
+        ? directory
+        : null;
     }
     if (workspace.workspaceType !== 'pnpm') return null;
 
     // A pnpm injection is a real directory inside node_modules. Verify its
     // installed slot against pnpm's source record and the source manifest.
     const source = this.injectedSources(root).get(directory);
-    if (!source || this.detectWorkspace(source).workspaceRoot !== root) return null;
-    this.watchFiles?.add(join(source, 'package.json'));
-    const local = readPackageJsonCached(source);
+    if (!source?.member || this.detectWorkspace(source.path).workspaceRoot !== root) return null;
+    this.watchFiles?.add(join(source.path, 'package.json'));
+    const local = readPackageJsonCached(source.path);
     const installed = readPackageJsonCached(directory);
     return local?.name &&
       local.version &&
       local.name === installed?.name &&
       local.version === installed.version
-      ? source
+      ? source.path
       : null;
   }
 
-  private injectedSources(root: string): ReadonlyMap<string, string | null> {
+  private isWorkspaceMember(
+    root: string,
+    type: WorkspaceDetectionResult['workspaceType'],
+    directory: string,
+  ): boolean {
+    const location = relativeWithinDirectory(root, directory);
+    if (location === undefined) return false;
+    if (location === '') return true;
+    const parts = location.split(sep);
+    if (parts.includes('node_modules')) return false;
+    let matches = this.workspaceMatches.get(root);
+    if (!matches) {
+      matches = compileWorkspacePatterns(this.workspacePatterns(root, type), type === 'npm');
+      this.workspaceMatches.set(root, matches);
+    }
+    return matches(parts.join('/'));
+  }
+
+  private workspacePatterns(
+    root: string,
+    type: WorkspaceDetectionResult['workspaceType'],
+  ): unknown {
+    if (type === 'pnpm') {
+      return this.parsePnpmWorkspaceYaml(join(root, 'pnpm-workspace.yaml')).packages;
+    }
+    if (type === 'lerna') {
+      const file = join(root, 'lerna.json');
+      this.watchFiles?.add(file);
+      try {
+        return (
+          (JSON.parse(observedReadText(file)) as { packages?: unknown })?.packages ?? ['packages/*']
+        );
+      } catch {
+        return undefined;
+      }
+    }
+    const workspaces = readPackageJsonCached(root)?.workspaces;
+    return Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+  }
+
+  private injectedSources(root: string): ReadonlyMap<string, InjectedSource | null> {
     const cached = this.injectedSourcesByRoot.get(root);
     if (cached) return cached;
 
-    const sources = new Map<string, string | null>();
+    const sources = new Map<string, InjectedSource | null>();
     this.injectedSourcesByRoot.set(root, sources);
     const file = join(root, 'node_modules', '.modules.yaml');
     this.watchFiles?.add(file);
@@ -277,6 +370,9 @@ export class WorkspaceDetector {
       if (!isWorkspaceSource(root, directory)) continue;
       const source = canonicalPath(directory);
       if (!isWorkspaceSource(root, source)) continue;
+      const member =
+        this.isWorkspaceMember(root, 'pnpm', directory) ||
+        this.isWorkspaceMember(root, 'pnpm', source);
       for (const slot of slots) {
         if (typeof slot !== 'string') continue;
         const path = resolve(root, slot);
@@ -285,7 +381,12 @@ export class WorkspaceDetector {
         if (!isInsideWorkspace(root, physicalSlot) || isWorkspaceSource(root, physicalSlot))
           continue;
         const previous = sources.get(physicalSlot);
-        sources.set(physicalSlot, previous === undefined || previous === source ? source : null);
+        sources.set(
+          physicalSlot,
+          previous === undefined || previous?.path === source
+            ? { path: source, member: member || previous?.member === true }
+            : null,
+        );
       }
     }
     return sources;
