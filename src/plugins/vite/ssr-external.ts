@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { extname, isAbsolute } from 'node:path';
 import { findPackagePath } from '../../utils/fs';
+import { requestPackageName } from '../../utils/module-request';
 import type { SsrExternalPolicy } from './optimizer';
 import { LruCache } from '../../utils/lru-cache';
 
@@ -44,11 +45,7 @@ export function createSsrExternalPolicy(
       const key = source + '\0' + resolved;
       const cached = specifiers.get(key);
       if (cached) return cached;
-      const request = source.split(/[?#]/, 1)[0] ?? '';
-      const packageName = request.startsWith('@')
-        ? request.split('/').slice(0, 2).join('/')
-        : request.split('/')[0]!;
-      const host = findPackagePath(packageName, projectRoot);
+      const host = findPackagePath(requestPackageName(source), projectRoot);
       if (host) {
         const directory = realpathSync(host).replace(/\\/g, '/');
         if (resolved.replace(/\\/g, '/').startsWith(directory + '/')) {

@@ -9,7 +9,11 @@ import {
   type ModuleRedirect,
 } from '../../core/resolver';
 import type { AliasPathMapping } from '../../types';
-import { isPathLikeRequest, isVirtualModuleRequest } from '../../utils/module-request';
+import {
+  isPathLikeRequest,
+  isVirtualModuleRequest,
+  requestPackageName,
+} from '../../utils/module-request';
 import { escapeRegex } from '../../utils/regex';
 
 // Bump when the optimizer's redirect policy changes.
@@ -56,9 +60,7 @@ function resolveExternalId(
   // Leave paths, private imports, protocols and virtual IDs to their normal
   // resolvers. Only installed Node-compatible package entries are externalized.
   if (!/^[\w@]/.test(source) || source.includes(':')) return undefined;
-  const request = source.split(/[?#]/, 1)[0] ?? '';
-  const parts = request.split('/');
-  const packageName = request.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+  const packageName = requestPackageName(source);
   return policy.isExternal(packageName) ? policy.resolve(source, importer, isRequire) : undefined;
 }
 
