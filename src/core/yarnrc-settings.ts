@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { observedReadTextAsync } from '../utils/dependency-inputs';
-import { fileExists, iterateParentDirs, readPackageJsonCached } from '../utils/fs';
+import { fileExists, iterateParentDirs } from '../utils/fs';
+import { getInstalledYarnMajor, getPinnedYarnMajor } from './package-manager-adapter';
 
 const DEFAULT_YARN_REGISTRY = 'https://registry.yarnpkg.com';
 
@@ -168,29 +169,30 @@ function assertHttpAllowed(hostname: string, whitelist: string[]): void {
   }
 }
 
-export async function loadYarnRegistrySettings(projectRoot: string) {
+export async function loadYarnRegistrySettings(projectRoot: string, offline: boolean) {
   const directories = [...iterateParentDirs(projectRoot)];
-  let manager: string | undefined;
-  for (const dir of directories) {
-    manager = readPackageJsonCached(dir)?.packageManager;
-    if (manager) break;
-  }
-  const major = /^yarn@(\d+)(?:\.|$)/.exec(manager ?? '')?.[1];
-  if (major === '1') return undefined;
+  const pinned = getPinnedYarnMajor(projectRoot);
+  if (pinned === 1) return undefined;
 
   const configuredFilename = process.env.YARN_RC_FILENAME;
   const filename = configuredFilename?.length ? configuredFilename : '.yarnrc.yml';
   const files = directories.map((dir) => join(dir, filename)).filter(fileExists);
-  if (!major && files.length === 0) {
-    const lockfile = directories.map((dir) => join(dir, 'yarn.lock')).find(fileExists);
-    if (!lockfile || !/^__metadata:[ \t]*\r?$/m.test(await observedReadTextAsync(lockfile))) {
-      return undefined;
-    }
-  }
+  const hasProjectSettings = files.length > 0;
   const home = process.env.HOME ?? process.env.USERPROFILE;
   if (home) {
     const file = join(home, filename);
     if (!files.includes(file) && fileExists(file)) files.push(file);
+  }
+  if (pinned === undefined) {
+    const lockfile = directories.map((dir) => join(dir, 'yarn.lock')).find(fileExists);
+    if (!lockfile && !hasProjectSettings) return undefined;
+    if (lockfile && !/^__metadata:[ \t]*\r?$/m.test(await observedReadTextAsync(lockfile))) {
+      // Berry can migrate a Classic lockfile. When both formats are present,
+      // use the locally installed Yarn as the installation adapter would.
+      const major =
+        !offline && files.length > 0 ? await getInstalledYarnMajor(projectRoot) : undefined;
+      if ((major ?? 1) < 2) return undefined;
+    }
   }
 
   let global: RegistrySettings = {};

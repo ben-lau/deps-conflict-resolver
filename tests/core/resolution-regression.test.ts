@@ -66,6 +66,7 @@ afterEach(() => {
   clearPackageJsonCache();
   resetGlobalLogLevel();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('diagnostics and deterministic offline operation', () => {
@@ -948,12 +949,13 @@ describe('diagnostics and deterministic offline operation', () => {
   });
 
   it.each([
-    { range: '>=2 <4', edge: true },
-    { range: '>=2 <4', edge: false },
-    { range: '^3', edge: true },
+    { first: '>=1 <3', second: '>=2 <4', edge: true },
+    { first: '>=1 <3', second: '>=2 <4', edge: false },
+    { first: '>=1 <3', second: '^3', edge: true },
+    { first: '^2', second: '^2', edge: true },
   ])(
-    'keeps an outer redirect away from a shared importer requiring $range (edge: $edge)',
-    async ({ range, edge }) => {
+    'keeps an outer redirect away from a shared importer requiring $first and $second (edge: $edge)',
+    async ({ first, second, edge }) => {
       const root = project({
         dependencies: {
           a: '1.0.0',
@@ -977,7 +979,7 @@ describe('diagnostics and deterministic offline operation', () => {
       const options = {
         ...baseOptions(root, ['outer', 'a', 'b']),
         offline: true,
-        peerOverrides: { a: { runtime: '>=1 <3' }, b: { runtime: range } },
+        peerOverrides: { a: { runtime: first }, b: { runtime: second } },
       };
       const loose = await createResolver(options);
       expect(loose.resolveModule('runtime', join(outer, 'index.js'))).toBe('runtime15');
@@ -985,12 +987,13 @@ describe('diagnostics and deterministic offline operation', () => {
       await expect(createResolver({ ...options, strict: true })).rejects.toMatchObject({
         diagnostics: expect.arrayContaining([
           expect.objectContaining({
-            code: range === '^3' ? 'AMBIGUOUS_IMPORTER' : 'OFFLINE_ALIAS_MISSING',
-            importerPaths: [shared],
+            code: second === '^3' ? 'AMBIGUOUS_IMPORTER' : 'OFFLINE_ALIAS_MISSING',
+            requestedBy: ['a', 'b'],
+            ...(first !== second && { importerPaths: [shared] }),
           }),
         ]),
       });
-      if (range === '^3') return;
+      if (second === '^3') return;
 
       pkg(root, 'runtime25', { name: 'runtime', version: '2.5.0' });
       const manifestPath = join(root, 'package.json');
@@ -2576,6 +2579,70 @@ describe('resolution correctness with installed packages', () => {
     expect(resolver.resolveModule('vue', join(renderer, 'index.js'))).toBe('vue3');
     expect(resolver.getDiagnostics()).toEqual([]);
   });
+
+  it.each(['detected', 'explicit'])(
+    'refreshes %s Yarn registry settings after the analysis hook',
+    async (mode) => {
+      const root = project({
+        packageManager: 'yarn@4.5.1',
+        dependencies: { runtime: '3.0.0', legacy: '1.0.0' },
+      });
+      pkg(root, 'runtime', { version: '3.0.0' });
+      pkg(root, 'legacy', { peerDependencies: { runtime: '^2' } });
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('YARN_RC_FILENAME', '.dcr-registry.yml');
+      for (const name of [
+        'YARN_NPM_REGISTRY_SERVER',
+        'YARN_NPM_AUTH_TOKEN',
+        'YARN_NPM_AUTH_IDENT',
+        'YARN_NPM_ALWAYS_AUTH',
+        'YARN_UNSAFE_HTTP_WHITELIST',
+      ]) {
+        vi.stubEnv(name, undefined);
+      }
+      const explicit = mode === 'explicit';
+      const first = 'https://registry.test/before';
+      const second = explicit ? first : 'https://registry.test/after';
+      const writeRegistry = (address: string, token: string) =>
+        writeFileSync(
+          join(root, '.dcr-registry.yml'),
+          `npmRegistryServer: ${address}\nnpmAlwaysAuth: true\nnpmAuthToken: ${token}\n`,
+        );
+      writeRegistry(first, 'before-token');
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_address, init) => {
+        const token = new Headers(init?.headers).get('Authorization');
+        const version = token === 'Bearer after-token' ? '2.2.0' : '2.1.0';
+        return Response.json({
+          name: 'runtime',
+          versions: { [version]: { name: 'runtime', version } },
+        });
+      });
+      const onAnalysisComplete = vi.fn((analysis: AnalysisResult) => {
+        expect(analysis.aliasMappings[0]?.resolvedVersion).toBe('2.1.0');
+        writeRegistry(second, 'after-token');
+      });
+      const resolver = await createResolver(
+        {
+          ...baseOptions(root),
+          packageManager: 'yarn',
+          registry: explicit ? first : undefined,
+        },
+        { onAnalysisComplete },
+      );
+      expect(onAnalysisComplete).toHaveBeenCalledOnce();
+      expect(
+        fetch.mock.calls.map(([url, init]) => [
+          url,
+          new Headers(init?.headers).get('Authorization'),
+        ]),
+      ).toEqual([
+        [first + '/runtime', 'Bearer before-token'],
+        [second + '/runtime', 'Bearer after-token'],
+      ]);
+      expect(resolver.getAnalysisResult()?.aliasMappings[0]?.resolvedVersion).toBe('2.2.0');
+      expect(resolver.getOptions().registry).toBe(second);
+    },
+  );
 
   it('inherits the Vite root when no plugin projectRoot is supplied', async () => {
     const root = project({

@@ -152,6 +152,8 @@ The plugin supports automatic detection of the package manager and registry:
 
 Modern Yarn uses the scope registry in `.yarnrc.yml` when configured. Otherwise it checks `YARN_NPM_REGISTRY_SERVER` and the global `npmRegistryServer`, then defaults to `https://registry.yarnpkg.com`. npm, pnpm, and Yarn Classic use the registry from environment variables and project or user configuration, with `https://registry.npmjs.org` as the default.
 
+The Yarn version in `packageManager` selects which configuration applies. When an unpinned project has a Classic lockfile and Modern configuration, online preparation checks the locally installed Yarn version. Offline preparation or an unavailable version check follows the Classic lockfile.
+
 Version queries use the detected registry. Alias installation inherits the package manager's own configuration. An explicit `registry` applies to both version queries and installation. With Modern Yarn, align a scope's `npmRegistryServer` with the explicit registry before installing. With Yarn Classic, scopes containing underscores or dots must match the explicit registry in `.npmrc`.
 
 ## Diagnose, Prepare, and Build Offline
