@@ -115,7 +115,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
 
     try {
       if (!this.resolver) {
-        logger.info('Initializing dependencies resolver...');
+        logger.debug('Initializing dependencies resolver...');
 
         const { hooks, ...resolverOptions } = this.config;
         this.resolver = new DepsConflictResolver(resolverOptions, hooks);
@@ -162,7 +162,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
         ]);
 
         if (this.analysisResult && this.analysisResult.aliasMappings.length > 0) {
-          logger.info(`Planned ${this.analysisResult.aliasMappings.length} alias mappings`);
+          logger.debug(`Planned ${this.analysisResult.aliasMappings.length} alias mappings`);
 
           if (this.config.debug) {
             logger.debug(
@@ -176,7 +176,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
             );
           }
         } else {
-          logger.info('No peer dependency conflicts detected');
+          logger.debug('No alias mappings planned');
         }
 
         this.initialized = true;
@@ -292,7 +292,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       ...this.config,
       projectRoot: this.config.projectRoot ?? compiler.context,
     };
-    logger.info('Applying DepsConflictResolverWebpackPlugin...');
+    logger.debug('Applying DepsConflictResolverWebpackPlugin...');
 
     let runPrepared = false;
     // Webpack creates a factory for each compilation, including child compilers.

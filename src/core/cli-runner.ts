@@ -210,6 +210,21 @@ export async function runCli(
       }
       for (const diagnostic of diagnostics) {
         output.stdout('  [' + diagnostic.code + '] ' + diagnostic.message + '\n');
+        for (const request of diagnostic.peerRequests ?? []) {
+          const { requestedBy, importerPath, expectedName, requiredRange, installedProvider } =
+            request;
+          const consumer = importerPath ? `${requestedBy} (${importerPath})` : requestedBy;
+          let observation = 'No installed provider could be verified';
+          if (installedProvider) {
+            const { name, version, path, compatible } = installedProvider;
+            const status =
+              compatible === undefined ? '' : compatible ? ' (compatible)' : ' (incompatible)';
+            observation = `Installed provider ${name ?? '(unnamed package)'}@${version ?? '(unknown version)'} at ${path}${status}`;
+          }
+          output.stdout(
+            `    ${consumer} requires ${expectedName}@${requiredRange}. ${observation}.\n`,
+          );
+        }
       }
       for (const action of report.actions) {
         output.stdout(
@@ -223,7 +238,7 @@ export async function runCli(
             'Suggested resolver options\n' + JSON.stringify(suggestedConfig, null, 2) + '\n',
           );
         output.stdout(
-          'Run deps-conflict-resolver prepare --config <options.json> --strict, then use the same options in the bundler with offline: true and strict: true.\n',
+          'Use these options in the bundler with offline: true and strict: true. If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict first.\n',
         );
       } else if (command === 'init') {
         output.stdout(

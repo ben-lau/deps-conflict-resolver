@@ -270,7 +270,7 @@ export class DepsConflictResolver {
     if (!configuredManager || configuredManager === 'auto') {
       const detected = environment.getDetectionResult();
       packageManager = detected.packageManager;
-      logger.info(
+      logger.debug(
         `Auto-detected package manager: ${packageManager} (from ${detected.detectedFrom})`,
       );
     } else {
@@ -466,7 +466,7 @@ export class DepsConflictResolver {
     // A previous generation may repopulate IO caches during peer linkage or
     // adapter setup. Refresh before environment detection and the first read.
     clearPackageJsonCache();
-    logger.info('Initializing dependencies resolver...');
+    logger.debug('Initializing dependencies resolver...');
 
     // 验证项目根目录
     const projectRoot = resolvePath(this.userOptions.projectRoot ?? process.cwd());
@@ -535,23 +535,11 @@ export class DepsConflictResolver {
     if (!replanned && this.initialReplanNeeded) await prepare();
     this.assertResolved();
 
-    const unresolved = this.getDiagnostics().filter(
-      (diagnostic) => diagnostic.severity === 'error',
-    );
-    if (unresolved.length > 0) {
-      logger.warn(
-        'Resolver has ' +
-          unresolved.length +
-          ' unresolved conditions: ' +
-          [...new Set(unresolved.map((diagnostic) => diagnostic.code))].join(', ') +
-          '. Inspect getDiagnostics() or run doctor for details.',
-      );
-    }
-    this.logPeerWarnings();
+    this.logDiagnostics();
 
     this.initialized = true;
     logger.debug('Preparation timings:', this.getTimings());
-    logger.info('Dependencies resolver initialized');
+    logger.debug('Dependencies resolver initialized');
   }
 
   private async notifyAnalysisComplete(
@@ -629,7 +617,6 @@ export class DepsConflictResolver {
           this.installationPromise = null;
         }
       }
-      this.logMissingFirstLevelPeers(this.draft.analysis!);
       this.observeSnapshot();
       if (watch) this.recordWatchFiles();
       if (watch) {
@@ -659,26 +646,6 @@ export class DepsConflictResolver {
       !!this.published?.error,
       this.draft.packageLookups?.paths,
     );
-  }
-
-  /**
-   * 输出第一层依赖中缺失的 peer 依赖警告（不自动安装，仅提示）
-   *
-   * 放在 initialize 阶段统一输出，避免各插件重复打印，且在 autoInstall=false 时也能看到提示。
-   */
-  private logMissingFirstLevelPeers(result: AnalysisResult): void {
-    const missing = result.missingFirstLevelPeers;
-    if (!missing || missing.length === 0) {
-      return;
-    }
-
-    logger.warn(`Found ${missing.length} unsatisfied peer dependencies (not auto-installing):`);
-
-    for (const peer of missing) {
-      logger.warn(
-        `  - ${peer.packageName}@${peer.requiredRange} (required by ${peer.requestedBy})`,
-      );
-    }
   }
 
   /**
@@ -745,7 +712,7 @@ export class DepsConflictResolver {
     await waitForProjectPreparation(this.preparation);
     await this.notifyInstallComplete();
     this.assertResolved();
-    if (this.initialized) this.logPeerWarnings();
+    if (this.initialized) this.logDiagnostics();
   }
 
   private async analyzeCurrent({
@@ -1128,9 +1095,20 @@ export class DepsConflictResolver {
     ]);
   }
 
-  private logPeerWarnings(): void {
+  private logDiagnostics(): void {
+    const diagnostics = this.generationDiagnostics(this.visibleRules());
+    const unresolved = diagnostics.filter(({ severity }) => severity === 'error');
+    if (unresolved.length > 0) {
+      logger.debug('Unresolved dependency diagnostics:', unresolved);
+      const conditions = unresolved.length === 1 ? 'condition' : 'conditions';
+      const codes = [...new Set(unresolved.map(({ code }) => code))].join(', ');
+      logger.warn(
+        `Dependency preparation found ${unresolved.length} unresolved ${conditions} (${codes}). Inspect getDiagnostics() or run doctor for details.`,
+      );
+    }
+
     const warnings = new Set<string>();
-    for (const diagnostic of this.getDiagnostics()) {
+    for (const diagnostic of diagnostics) {
       if (
         diagnostic.severity === 'warning' &&
         (diagnostic.code === 'SHARED_PEER_CONTEXT' ||
@@ -1310,7 +1288,7 @@ export class DepsConflictResolver {
 
   /** Inspect unresolved conditions without parsing logs. */
   getDiagnostics(): ResolverDiagnostic[] {
-    return [
+    return structuredClone([
       ...(this.initialized && this.preparation && (this.preparation.writing || this.preparing)
         ? [
             {
@@ -1322,13 +1300,7 @@ export class DepsConflictResolver {
           ]
         : []),
       ...this.generationDiagnostics(this.visibleRules()),
-    ].map((diagnostic) =>
-      Object.assign({}, diagnostic, {
-        ...(diagnostic.aliases && { aliases: [...diagnostic.aliases] }),
-        ...(diagnostic.requestedBy && { requestedBy: [...diagnostic.requestedBy] }),
-        ...(diagnostic.importerPaths && { importerPaths: [...diagnostic.importerPaths] }),
-      }),
-    );
+    ]);
   }
 
   private assertResolved(installation: InstallReport | null = this.draft.installation): void {

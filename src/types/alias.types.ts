@@ -84,7 +84,7 @@ export interface AnalysisResult {
   aliasMappings: AliasMapping[];
 
   /**
-   * 第一层依赖中缺失的 peer 依赖（不自动安装，仅警告提示用户）
+   * 宿主缺少声明且仍待解决的入口必需 peer。物理安装状态见诊断的 peerRequests。
    */
   missingFirstLevelPeers: Array<{
     packageName: string;

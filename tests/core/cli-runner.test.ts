@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runCli } from '../../src/core/cli-runner';
 import { createResolver } from '../../src/index';
-import { resetGlobalLogLevel } from '../../src/utils/logger';
+import { LogLevel, resetGlobalLogLevel, withLogLevel } from '../../src/utils/logger';
 import { clearPackageJsonCache } from '../../src/utils/fs';
 import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
+import type { ResolverDiagnostic } from '../../src/types';
 
 describe('doctor and prepare commands', () => {
   let root: string;
@@ -62,11 +71,10 @@ describe('doctor and prepare commands', () => {
   it('emits clean JSON, discovers runtime dependencies, and leaves files unchanged', async () => {
     writeAlias();
     const fetch = vi.spyOn(globalThis, 'fetch');
-    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
     const before = readFileSync(join(root, 'package.json'), 'utf8');
-    const code = await runCli(
-      ['doctor', '--root', root, '--offline', '--strict', '--json'],
-      output,
+    const code = await withLogLevel(LogLevel.ALL, () =>
+      runCli(['doctor', '--root', root, '--offline', '--strict', '--json'], output),
     );
     const report = JSON.parse(stdout);
     expect(code).toBe(0);
@@ -76,9 +84,11 @@ describe('doctor and prepare commands', () => {
     expect(report.diagnostics).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(before);
-    expect(info).not.toHaveBeenCalled();
-    await createResolver({ projectRoot: root, dependencies: ['legacy'], offline: true });
-    expect(info).toHaveBeenCalled();
+    expect(debug).not.toHaveBeenCalled();
+    await withLogLevel(LogLevel.ALL, () =>
+      createResolver({ projectRoot: root, dependencies: ['legacy'], offline: true }),
+    );
+    expect(debug).toHaveBeenCalled();
   });
 
   it('returns a failing strict status with machine-readable unresolved diagnostics', async () => {
@@ -96,6 +106,67 @@ describe('doctor and prepare commands', () => {
         message: expect.stringContaining('prepare --strict'),
       }),
     );
+  });
+
+  it('shows the installed provider for each undeclared peer request and summarizes it once', async () => {
+    const entries = { compatible: '1.2.0', incompatible: '2.0.0', absent: undefined };
+    const peerRequests = Object.entries(entries).map(([name, version]) => {
+      const importerPath = join(realpathSync(root), 'node_modules', name);
+      mkdirSync(importerPath, { recursive: true });
+      writeFileSync(
+        join(importerPath, 'package.json'),
+        JSON.stringify({ name, version: '1.0.0', peerDependencies: { runtime: '^1' } }),
+      );
+      const request: NonNullable<ResolverDiagnostic['peerRequests']>[number] = {
+        requestedBy: name,
+        importerPath,
+        expectedName: 'runtime',
+        requiredRange: '^1',
+      };
+      if (version) {
+        const path = join(importerPath, 'node_modules/runtime');
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, 'package.json'), JSON.stringify({ name: 'runtime', version }));
+        request.installedProvider = {
+          path,
+          name: 'runtime',
+          version,
+          compatible: name === 'compatible',
+        };
+      }
+      return request;
+    });
+
+    const dependencies = Object.keys(entries);
+    const args = ['doctor', ...dependencies, '--root', root, '--offline', '--strict'];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect(await runCli([...args, '--json'], output)).toBe(1);
+    const diagnostic = {
+      code: 'PEER_NOT_DECLARED',
+      severity: 'error',
+      packageName: 'runtime',
+      requestedBy: dependencies,
+      peerRequests,
+    };
+    expect(JSON.parse(stdout)).toMatchObject({ schemaVersion: 1, diagnostics: [diagnostic] });
+
+    stdout = '';
+    expect(await runCli(args, output)).toBe(1);
+    expect(stdout).toContain('requires runtime@^1');
+    expect(stdout).toContain('Installed provider runtime@1.2.0');
+    expect(stdout).toContain('Installed provider runtime@2.0.0');
+    expect(stdout).toContain('No installed provider could be verified');
+    expect(warn).not.toHaveBeenCalled();
+
+    const resolver = await createResolver({ projectRoot: root, dependencies, offline: true });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.stringContaining('1 unresolved condition'),
+    );
+    const published = resolver.getDiagnostics();
+    expect(published).toMatchObject([diagnostic]);
+    published[0]!.peerRequests![0]!.installedProvider!.version = 'changed by caller';
+    expect(resolver.getDiagnostics()).toMatchObject([diagnostic]);
   });
 
   it.each([false, true])(

@@ -252,13 +252,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
 
     if (!analysisResult) return undefined;
     if (aliasPathMappings.length === 0) {
-      if (activeResolver.getDiagnostics().some((diagnostic) => diagnostic.severity === 'error')) {
-        logger.warn(
-          'No alias mappings available; inspect resolver diagnostics for unresolved conditions',
-        );
-      } else {
-        logger.info('No aliases needed');
-      }
+      logger.debug('No active alias mappings');
       if (optimizerHookKey === undefined && !resolverOptions.strict && !options.debug)
         return undefined;
     } else {

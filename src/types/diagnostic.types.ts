@@ -28,6 +28,19 @@ export interface ResolverDiagnostic {
   requestedBy?: string[];
   aliases?: string[];
   importerPaths?: string[];
+  /** Requirements and providers observed from the consumers of an undeclared peer. */
+  peerRequests?: Array<{
+    requestedBy: string;
+    importerPath?: string;
+    expectedName: string;
+    requiredRange: string;
+    installedProvider?: {
+      path: string;
+      name?: string;
+      version?: string;
+      compatible?: boolean;
+    };
+  }>;
 }
 
 /** Why a particular request was redirected or left to the normal resolver. */
