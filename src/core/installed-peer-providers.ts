@@ -162,7 +162,12 @@ function validateOptionalPeers(
     for (const [requester, peers] of node.peerDependenciesByName) {
       for (const [peer, entry] of peers) {
         if (!entry.optional) continue;
-        const expected = resolveDependencyRequirement(peer, entry.range, detector);
+        const expected = resolveDependencyRequirement(
+          peer,
+          entry.range,
+          detector,
+          node.packagePath,
+        );
         if (!isValidRange(expected.range)) continue;
         const alias = resolveAlias(peer, node.packagePath)?.mapping;
         // Final analysis after installation checks the actual provider. Avoid
@@ -219,6 +224,7 @@ function validateRequiredPeers(
         packageName,
         request.requiredRange,
         detector,
+        request.packagePath,
       );
       const importer = graph.nodes.get(request.packagePath);
       const native = installedProvider(graph, importer, packageName);
@@ -285,6 +291,7 @@ function validateDirectTransitivePeers(
             peer,
             entry.range,
             detector,
+            child.packagePath,
           );
           const actual = installedProvider(graph, child, peer);
           const alias = resolveAlias(peer, child.packagePath)?.mapping;

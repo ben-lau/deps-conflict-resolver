@@ -15,6 +15,7 @@ import { resolveConfig } from 'vite';
 import { createRequire } from 'node:module';
 import { createResolver } from '../../src/core/resolver';
 import { createDependencyAnalyzer } from '../../src/core/dependency-analyzer';
+import { createWorkspaceDetector } from '../../src/core/workspace-detector';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import { ResolutionError } from '../../src/core/resolution-error';
 import { mockRegistry } from '../support/registry';
@@ -1056,6 +1057,65 @@ describe('diagnostics and deterministic offline operation', () => {
 });
 
 describe('resolution correctness with installed packages', () => {
+  it.each(['^2.0.0', 'workspace:^2.0.0', 'catalog:legacy'])(
+    'detects the same required peer conflict for %s',
+    async (range) => {
+      const root = project({ dependencies: { legacy: '1.0.0', vue: '3.5.0' } });
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), 'catalogs:\n  legacy:\n    vue: "^2.0.0"\n');
+      pkg(root, 'legacy', { peerDependencies: { vue: range } });
+      pkg(root, 'vue', { version: '3.5.0' });
+
+      await expect(
+        createResolver({ ...baseOptions(root), offline: true, strict: true }),
+      ).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({ code: 'OFFLINE_ALIAS_MISSING', packageName: 'vue' }),
+        ],
+      });
+    },
+  );
+
+  it.each([
+    ['workspace:*', '2.7.16'],
+    ['workspace:^', '^2.7.16'],
+    ['workspace:~', '~2.7.16'],
+    ['workspace:../vue', '2.7.16'],
+  ])(
+    'derives %s from the installed workspace source visible to the consumer',
+    async (spec, range) => {
+      const root = project({ dependencies: { legacy: 'workspace:*', vue: '3.5.0' } });
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
+      const legacy = join(root, 'packages/legacy');
+      const vue = join(root, 'packages/vue');
+      for (const [path, manifest] of [
+        [legacy, { name: 'legacy', version: '1.0.0', peerDependencies: { vue: spec } }],
+        [vue, { name: 'vue', version: '2.7.16' }],
+      ] as const) {
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, 'package.json'), JSON.stringify(manifest));
+      }
+      pkg(root, 'vue', { version: '3.5.0' });
+      symlinkSync(legacy, join(root, 'node_modules/legacy'), 'junction');
+      const options = { ...baseOptions(root), offline: true, strict: true };
+
+      await expect(createResolver(options)).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({
+            code: 'WORKSPACE_PEER_UNVERIFIED',
+            packageName: 'vue',
+            importerPaths: [legacy],
+          }),
+        ],
+      });
+
+      mkdirSync(join(legacy, 'node_modules'));
+      symlinkSync(vue, join(legacy, 'node_modules/vue'), 'junction');
+      const resolver = await createResolver(options);
+      expect(resolver.getDiagnostics()).toEqual([]);
+      expect(createWorkspaceDetector(root).resolveVersionSpec('vue', spec, legacy)).toBe(range);
+    },
+  );
+
   it('requires a compatible peer to be visible from a linked entry', async () => {
     const root = project({ dependencies: { legacy: '1.0.0', vue: '3.5.0' } });
     const external = project({
@@ -2324,7 +2384,7 @@ describe('resolution correctness with installed packages', () => {
       dependencies: { bridge: '1.0.0' },
     });
     pkg(root, 'bridge', {
-      dependencies: { shared: '1.0.0', vue: 'workspace:*' },
+      dependencies: { shared: '1.0.0', vue: '*' },
     });
     const shared = pkg(root, 'shared', {
       peerDependencies: { vue: '^2.0.0 || ^3.0.0' },

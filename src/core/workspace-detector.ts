@@ -1,8 +1,15 @@
-import { join, relative } from 'path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { createLogger } from '../utils/logger';
-import { fileExists, iterateParentDirs, readPackageJsonCached } from '../utils/fs';
+import {
+  canonicalPath,
+  fileExists,
+  findPackagePath,
+  iterateParentDirs,
+  readPackageJsonCached,
+} from '../utils/fs';
 import { observedReadText } from '../utils/dependency-inputs';
+import { isValidRange, isValidVersion } from '../utils/semver';
 import { parseNpmAlias } from '../utils/version-spec';
 import type {
   PnpmWorkspaceConfig,
@@ -25,6 +32,11 @@ const PROTOCOL_PREFIXES: Record<string, VersionProtocol> = {
   'link:': 'link',
   'portal:': 'portal',
 };
+
+function isInsideWorkspace(root: string, directory: string): boolean {
+  const location = relative(root, directory);
+  return !isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep);
+}
 
 /**
  * 从依赖对象中提取指定包的别名
@@ -156,7 +168,11 @@ export class WorkspaceDetector {
    * @param versionSpec 版本规格
    * @returns 解析后的普通版本范围，或 null（如无法解析）
    */
-  resolveVersionSpec(packageName: string, versionSpec: string): string | null {
+  resolveVersionSpec(
+    packageName: string,
+    versionSpec: string,
+    importer = this.projectRoot,
+  ): string | null {
     const protocol = this.getVersionProtocol(versionSpec);
 
     switch (protocol) {
@@ -165,6 +181,11 @@ export class WorkspaceDetector {
         return resolution.resolved;
       }
       case 'workspace':
+        return this.resolveWorkspaceVersion(
+          packageName,
+          versionSpec.slice('workspace:'.length),
+          importer,
+        );
       case 'file':
       case 'link':
       case 'portal':
@@ -178,6 +199,46 @@ export class WorkspaceDetector {
         // 普通版本号或范围
         return versionSpec;
     }
+  }
+
+  private resolveWorkspaceVersion(
+    packageName: string,
+    spec: string,
+    importer: string,
+  ): string | null {
+    if (spec !== '' && spec !== '*' && isValidRange(spec)) return spec;
+    const relativePath = /^\.{1,2}[/\\]/.test(spec);
+    if (!relativePath && !['', '*', '^', '~'].includes(spec)) return null;
+
+    const installed = findPackagePath(packageName, importer);
+    if (!installed) return null;
+    const source = canonicalPath(installed);
+    if (relativePath && source !== canonicalPath(resolve(importer, spec))) return null;
+
+    // A same-named registry package visible via hoisting is not evidence of
+    // the version used by a workspace shorthand.
+    const owner = canonicalPath(importer);
+    const hostRoot = this.getWorkspaceRoot();
+    const root =
+      hostRoot && isInsideWorkspace(canonicalPath(hostRoot), owner)
+        ? hostRoot
+        : importer === this.projectRoot
+          ? null
+          : new WorkspaceDetector(owner).getWorkspaceRoot();
+    if (!root) return null;
+    const physicalRoot = canonicalPath(root);
+    if (
+      !isInsideWorkspace(physicalRoot, source) ||
+      relative(physicalRoot, source).split(sep).includes('node_modules')
+    ) {
+      return null;
+    }
+    const manifest = readPackageJsonCached(source);
+    if (manifest?.name !== packageName || !manifest.version || !isValidVersion(manifest.version)) {
+      return null;
+    }
+    const prefix = spec === '^' || spec === '~' ? spec : '';
+    return prefix + manifest.version;
   }
 
   /**

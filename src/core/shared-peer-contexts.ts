@@ -145,7 +145,8 @@ export function validateSharedPeerContexts(
         manifestName: node.manifest.name,
         packagePath: node.packagePath,
         requestPath,
-        range: resolveDependencyRequirement(peer, effectivePeer.range, detector).range,
+        range: resolveDependencyRequirement(peer, effectivePeer.range, detector, node.packagePath)
+          .range,
       });
     }
     if (!installationPending && graph.rootRequests.size > 1) {
@@ -188,7 +189,12 @@ function validateHostConsumers(
       if (!requirement || requirement.optional) continue;
       const providerId = node.resolvedChildren.get(peer);
       const natural = providerId ? graph.nodes.get(providerId) : undefined;
-      const { range, name } = resolveDependencyRequirement(peer, requirement.range, detector);
+      const { range, name } = resolveDependencyRequirement(
+        peer,
+        requirement.range,
+        detector,
+        node.packagePath,
+      );
       if (!natural || natural.manifest.name !== name || !satisfies(natural.version, range))
         continue;
       const { resolved } = getMatcher()(peer, node.packagePath);

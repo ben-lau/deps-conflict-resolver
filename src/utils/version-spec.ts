@@ -34,7 +34,7 @@ export interface DependencyRequirement {
 }
 
 export interface VersionSpecResolver {
-  resolveVersionSpec(name: string, spec: string): string | null;
+  resolveVersionSpec(name: string, spec: string, importer?: string): string | null;
 }
 
 export function matchesProvider(
@@ -49,9 +49,10 @@ export function resolveDependencyRequirement(
   name: string,
   spec: string,
   workspace: VersionSpecResolver,
+  importer?: string,
   optional = false,
 ): DependencyRequirement {
-  const range = workspace.resolveVersionSpec(name, spec) ?? spec;
+  const range = workspace.resolveVersionSpec(name, spec, importer) ?? spec;
   const alias = parseNpmAlias(spec.startsWith('npm:') ? spec : range);
   return { name: alias?.[0] ?? name, range: alias?.[1] ?? range, optional };
 }
@@ -61,9 +62,10 @@ export function getDependencyRequirement(
   name: string,
   peer: { range: string; optional: boolean } | undefined,
   workspace: VersionSpecResolver,
+  importer?: string,
 ): DependencyRequirement | undefined {
   const spec = peer?.range ?? getRuntimeDependencySpec(manifest, name);
   if (!spec) return undefined;
   const optional = peer?.optional ?? manifest?.optionalDependencies?.[name] !== undefined;
-  return resolveDependencyRequirement(name, spec, workspace, optional);
+  return resolveDependencyRequirement(name, spec, workspace, importer, optional);
 }
