@@ -68,7 +68,11 @@ export function isValidVersion(version: string): boolean {
 }
 
 export function isValidRange(range: string): boolean {
-  return semver.validRange(range) !== null;
+  try {
+    return semver.validRange(range) !== null;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createResolver, getResolverBuild } from '../../src/core/resolver';
+import { createResolver, DepsConflictResolver, getResolverBuild } from '../../src/core/resolver';
 import { getProjectPreparation, withProjectPreparation } from '../../src/core/project-preparation';
 import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
@@ -514,7 +514,16 @@ describe('project preparation and published rules', () => {
         });
       }
 
-      const pending = createResolver(options, { onAnalysisComplete, onInstallComplete });
+      const write = vi.fn();
+      const pending = withLogLevel(
+        LogLevel.WARN,
+        () =>
+          createResolver(
+            { ...options, peerOverrides: { 'a@bogus': { vue: '^2' } } },
+            { onAnalysisComplete, onInstallComplete },
+          ),
+        write,
+      );
       if (repeated) {
         await expect(pending).rejects.toMatchObject({
           diagnostics: [expect.objectContaining({ code: 'PROJECT_STATE_CHANGED' })],
@@ -532,6 +541,13 @@ describe('project preparation and published rules', () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(onAnalysisComplete).toHaveBeenCalledTimes(1);
       expect(onInstallComplete).toHaveBeenCalledTimes(1);
+      expect(
+        write.mock.calls.filter(
+          ([level, message]) =>
+            level === 'warn' &&
+            message.includes('Ignoring invalid peerOverrides selector "a@bogus"'),
+        ),
+      ).toHaveLength(1);
     },
   );
 
@@ -542,6 +558,40 @@ describe('project preparation and published rules', () => {
     });
     await createResolver(options, { onAnalysisComplete });
     expect(onAnalysisComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns once per invalid selector during each preparation that analyzes more than once', async () => {
+    const { options, install } = fixture();
+    const write = vi.fn();
+    const selectors = ['a@bogus', 'b@bad range'];
+    const peerOverrides = Object.fromEntries(
+      selectors.map((selector) => [selector, { vue: '^2' }]),
+    );
+    const onAnalysisComplete = vi.fn(async () => {
+      await createResolver({ ...options, dependencies: [], offline: true });
+    });
+    const resolver = new DepsConflictResolver(
+      { ...options, peerOverrides },
+      { onAnalysisComplete },
+    );
+    const prepare = () => withLogLevel(LogLevel.WARN, () => resolver.initialize(), write);
+    const warnings = selectors.map((selector) => [
+      'warn',
+      '[deps-conflict-resolver:dependency-analyzer] [WARN] Ignoring invalid peerOverrides selector "' +
+        selector +
+        '": expected "<packageName>" or "<packageName>@<validSemverRange>"',
+    ]);
+
+    await prepare();
+    expect(resolver.getTimings().counts.analysisPasses).toBeGreaterThan(1);
+    expect(onAnalysisComplete).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls).toEqual(warnings);
+
+    resolver.invalidate();
+    write.mockClear();
+    await prepare();
+    expect(write.mock.calls).toEqual(warnings);
   });
 
   it.each([false, true])(

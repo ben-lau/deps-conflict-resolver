@@ -59,6 +59,7 @@ import {
 } from './dependency-watch';
 
 const logger = createLogger('resolver');
+const peerOverrideWarningScope = new AsyncLocalStorage<Set<string> | undefined>();
 
 /**
  * 默认配置（不包含需要自动检测的字段）
@@ -215,8 +216,11 @@ export class DepsConflictResolver {
   private includesNameProjection = true;
   private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
+  private observedPeerOverrideWarnings?: Set<string>;
   private readonly refreshObservedSnapshot = () =>
-    this.withPreparationContext(() => this.refreshSnapshot());
+    this.withPreparationContext(() =>
+      peerOverrideWarningScope.run(this.observedPeerOverrideWarnings, () => this.refreshSnapshot()),
+    );
   private readonly observer: PreparationObserver = {
     refresh: this.refreshObservedSnapshot,
   };
@@ -338,7 +342,7 @@ export class DepsConflictResolver {
 
     const inputs = watch?.inputs;
     const initialize = () => this.initializeGeneration(watch);
-    const initialization = (this.initializationPromise ??= this.withPreparationContext(() =>
+    const initialization = (this.initializationPromise ??= this.runPreparation(() =>
       inputs ? inputs.record(initialize) : initialize(),
     ));
     try {
@@ -478,6 +482,17 @@ export class DepsConflictResolver {
     return withResolverLogging(this.userOptions.debug, () =>
       withoutDependencyInputs(() => withFileSystemCache(this.fileSystemCache, task)),
     );
+  }
+
+  private runPreparation(task: () => Promise<void>): Promise<void> {
+    const warnedSelectors = new Set<string>();
+    return this.withPreparationContext(() =>
+      peerOverrideWarningScope.run(warnedSelectors, task),
+    ).finally(() => {
+      if (this.observedPeerOverrideWarnings === warnedSelectors) {
+        this.observedPeerOverrideWarnings = undefined;
+      }
+    });
   }
 
   private async initializeGeneration(watch?: WatchCapture): Promise<void> {
@@ -672,7 +687,7 @@ export class DepsConflictResolver {
    * 这样可以避免"什么依赖都自动安装"的问题，用户可以根据警告自行决定是否安装缺失的依赖
    */
   installDependencies(): Promise<void> {
-    return (this.installationPromise ??= this.withPreparationContext(() =>
+    return (this.installationPromise ??= this.runPreparation(() =>
       this.prepareInstallation(),
     ).finally(() => {
       this.installationPromise = null;
@@ -755,6 +770,7 @@ export class DepsConflictResolver {
           clearCache,
           includeNameProjection,
           metrics: this.metrics,
+          warnedPeerOverrideSelectors: peerOverrideWarningScope.getStore(),
           deferRequiredPeerCheck: this.defersPeerProviderChecks
             ? (check) => checks.push(check)
             : undefined,
@@ -897,6 +913,8 @@ export class DepsConflictResolver {
   }
 
   private observeSnapshot(): void {
+    // A refresh during preparation shares the warnings of the run that published this snapshot.
+    this.observedPeerOverrideWarnings = peerOverrideWarningScope.getStore();
     this.initialReplanNeeded = false;
     if (!this.snapshotObserver) {
       // A writer can refresh this resolver from another entry point's scope.
