@@ -1,7 +1,10 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -24,6 +27,72 @@ afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
   clearPackageJsonCache();
 });
+
+it.each(['dangling link', 'dangling link over a hoisted alias', 'file'])(
+  'protects a local alias slot occupied by a %s',
+  async (occupant) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'deps-occupied-alias-')));
+    roots.push(root);
+    const app = join(root, 'packages/app');
+    pkg(app, 'app', '1.0.0');
+    const modules = join(app, 'node_modules');
+    const slot = join(modules, 'vue2');
+    const target = join(root, 'missing');
+    mkdirSync(modules);
+    if (occupant === 'file') writeFileSync(slot, 'keep me');
+    else symlinkSync(target, slot, 'junction');
+    if (occupant === 'dangling link over a hoisted alias') {
+      pkg(join(root, 'node_modules/vue2'), 'vue', '2.7.16');
+    }
+
+    const install = vi.fn().mockResolvedValue({
+      success: true,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+    });
+    const installer = new PackageInstaller(
+      {
+        projectRoot: app,
+        dependencies: ['legacy'],
+        packageManager: 'pnpm',
+        registry: 'https://invalid.example',
+        autoInstall: true,
+        debug: false,
+        aliasPrefix: 'aliased-',
+        includeRedirects: {},
+        excludeRedirects: {},
+      },
+      { install },
+    );
+    const result = await installer.installAliases([
+      {
+        originalName: 'vue',
+        aliasName: 'vue2',
+        resolvedVersion: '2.7.16',
+        installSpec: 'vue2@npm:vue@2.7.16',
+        usedBy: ['legacy'],
+        allDependents: ['legacy'],
+      },
+    ]);
+
+    expect(install).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      success: false,
+      installed: [],
+      reused: [],
+      failed: ['vue2'],
+      errors: [expect.stringContaining('ALIAS_NAME_OCCUPIED')],
+    });
+    if (occupant === 'file') {
+      expect(readFileSync(slot, 'utf8')).toBe('keep me');
+    } else {
+      expect(lstatSync(slot).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(slot)).toBe(target);
+    }
+  },
+);
 
 it.each([
   { change: 'version', success: true },
