@@ -10,8 +10,8 @@ import {
 import { createDirectoryScopeMatcher } from './scope-paths';
 import {
   canonicalPath,
+  findMatchingPackagePaths,
   findPackagePath,
-  findPackagePathsInScope,
   readPackageJsonCached,
 } from '../utils/fs';
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
@@ -172,10 +172,11 @@ function findHostConsumers(
   const descendants = new Set(graph.nodes.keys());
   for (const entry of graph.roots) descendants.delete(entry);
   const consumers: Array<{ node: InstalledPackageNode; request: string }> = [];
-  for (const [request, path] of findPackagePathsInScope(
+  if (descendants.size === 0) return consumers;
+  for (const [request, path] of findMatchingPackagePaths(
     Object.keys(dependencies),
     root,
-    descendants,
+    (_, physical) => descendants.has(physical),
   )) {
     consumers.push({ node: graph.nodes.get(path)!, request });
   }

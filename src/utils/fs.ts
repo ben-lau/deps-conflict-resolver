@@ -219,7 +219,7 @@ export function findPackagePath(
   packageName: string,
   baseDir: string,
   cache?: FileSystemCache,
-  trace?: PackageLookupTrace,
+  trace?: Partial<PackageLookupTrace>,
 ): string | null {
   const caches = getCaches(cache);
   const { packagePathCache, requireCache, metrics } = caches;
@@ -267,22 +267,22 @@ export function findPackagePath(
   return resolved;
 }
 
-/** Find host requests into a physical scope and observe changes in membership. */
-export function findPackagePathsInScope(
+/** Resolve relevant package requests and monitor previously irrelevant lookups for changes. */
+export function findMatchingPackagePaths(
   requests: readonly string[],
   baseDir: string,
-  scope: ReadonlySet<string>,
+  matches: (request: string, packagePath: string) => boolean,
 ): Map<string, string> {
   const paths = new Map<string, string>();
-  if (scope.size === 0 || requests.length === 0) return paths;
+  if (requests.length === 0) return paths;
 
-  const inScope = (request: string): string | undefined => {
-    const path = findPackagePath(request, baseDir);
-    return path && scope.has(path) ? path : undefined;
+  const matchingPath = (request: string, trace?: Partial<PackageLookupTrace>) => {
+    const path = findPackagePath(request, baseDir, undefined, trace);
+    return path && matches(request, path) ? path : undefined;
   };
   const collect = () => {
     for (const request of requests) {
-      const path = inScope(request);
+      const path = matchingPath(request);
       if (path) paths.set(request, path);
     }
   };
@@ -301,7 +301,7 @@ export function findPackagePathsInScope(
   const outside: string[] = [];
   for (const request of requests) {
     if (paths.has(request)) {
-      const confirmed = inScope(request);
+      const confirmed = matchingPath(request);
       if (confirmed) {
         paths.set(request, confirmed);
         continue;
@@ -316,9 +316,17 @@ export function findPackagePathsInScope(
       // Replay Node's lookup order only when the observations have changed.
       if (observed.matches()) return undefined;
       const latest = new DependencyInputs();
-      const entered = withoutPackageLookups(() => latest.record(() => outside.find(inScope)));
+      const entered = withoutPackageLookups(() =>
+        latest.record(() => {
+          const trace: Partial<PackageLookupTrace> = {};
+          for (const request of outside) {
+            if (matchingPath(request, trace)) return dirname(trace.manifest!);
+          }
+          return undefined;
+        }),
+      );
       recordingCaches.delete(latest);
-      if (entered) return join(baseDir, 'node_modules', entered);
+      if (entered) return entered;
       observed = latest;
       return undefined;
     };
@@ -349,7 +357,7 @@ function findPackageInLookupDirectory(
   request: string,
   lookupDirectories: LookupDirectoryCache | undefined,
   metrics: PreparationMetrics | undefined,
-  trace: PackageLookupTrace | undefined,
+  trace: Partial<PackageLookupTrace> | undefined,
   missing: PackageLookups['missing'] | undefined,
 ): string | null {
   if (lookupDirectories) {
@@ -362,7 +370,7 @@ function findPackageInLookupDirectory(
       lookupDirectories.set(directory, exists);
     }
     if (!exists) {
-      trace?.missing.set(join(directory, request), directory);
+      trace?.missing?.set(join(directory, request), directory);
       missing?.set(directory, 'directory');
       return null;
     }
@@ -370,7 +378,7 @@ function findPackageInLookupDirectory(
   const manifest = join(directory, request);
   if (metrics) metrics.counts.lookupProbes++;
   if (!observedLookupManifest(manifest)) {
-    trace?.missing.set(manifest, directory);
+    trace?.missing?.set(manifest, directory);
     missing?.set(manifest, 'manifest');
     return null;
   }

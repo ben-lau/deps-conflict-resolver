@@ -68,7 +68,7 @@ function fixture(commonjs = false) {
   return { root, entry };
 }
 
-function alternateEntryFixture(commonjs = false) {
+function alternateEntryFixture(commonjs = false, { hoisted = false } = {}) {
   const { root, entry } = fixture(commonjs);
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -89,7 +89,18 @@ function alternateEntryFixture(commonjs = false) {
         ? '\nimport alternate from "legacy-alt"; export const alternateVersion = alternate.runtimeVersion; export const sameEntry = legacy.entryToken === alternate.entryToken;'
         : '\nimport { entryToken } from "legacy"; import { entryToken as alternateToken } from "legacy-alt"; export { runtimeVersion as alternateVersion } from "legacy-alt"; export const sameEntry = entryToken === alternateToken;'),
   );
-  return { root, entry };
+  if (!hoisted) return { root, entry, installRoot: root };
+
+  const app = join(root, 'apps/host');
+  const appEntry = join(app, 'entry.js');
+  mkdirSync(app, { recursive: true });
+  renameSync(manifestPath, join(app, 'package.json'));
+  renameSync(entry, appEntry);
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ name: 'workspace', private: true, workspaces: ['apps/*'] }),
+  );
+  return { root: app, entry: appEntry, installRoot: root };
 }
 
 function prepareLinkReplacement(root: string, name: string, target?: string): () => void {
@@ -715,24 +726,26 @@ describe('SSR alias resolution', () => {
   });
 
   it.each([
-    { action: 'ignores', name: 'unrelated', section: 'devDependencies' },
-    { action: 'ignores', name: 'unrelated', section: 'dependencies' },
-    { action: 'rejects', name: 'legacy-alt', section: 'dependencies' },
-  ])('$action a moved $name ($section)', async ({ name, section }) => {
-    const { root, entry } = alternateEntryFixture();
+    { action: 'ignores', name: 'unrelated', section: 'devDependencies', hoisted: false },
+    { action: 'ignores', name: 'unrelated', section: 'dependencies', hoisted: false },
+    { action: 'ignores', name: 'unrelated', section: 'dependencies', hoisted: true },
+    { action: 'ignores', name: 'unrelated', section: 'optionalDependencies', hoisted: true },
+    { action: 'rejects', name: 'legacy-alt', section: 'dependencies', hoisted: false },
+  ])('$action a moved $name ($section, hoisted=$hoisted)', async ({ name, section, hoisted }) => {
+    const { root, entry, installRoot } = alternateEntryFixture(false, { hoisted });
     const manifestPath = join(root, 'package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     manifest[section] = { ...manifest[section], unrelated: '1.0.0' };
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    const unused = join(root, 'node_modules/unrelated-store');
+    const unused = join(installRoot, 'node_modules/unrelated-store');
     mkdirSync(unused);
     writeFileSync(
       join(unused, 'package.json'),
       JSON.stringify({ name: 'unrelated', version: '1.0.0' }),
     );
     writeFileSync(join(unused, 'index.js'), 'export const unused = true;');
-    symlinkSync(unused, join(root, 'node_modules/unrelated'), 'junction');
-    const replace = prepareLinkReplacement(root, name);
+    symlinkSync(unused, join(installRoot, 'node_modules/unrelated'), 'junction');
+    const replace = prepareLinkReplacement(installRoot, name);
 
     const building = build({
       root,
@@ -765,19 +778,26 @@ describe('SSR alias resolution', () => {
     }
   });
 
-  it.each(['devDependencies', 'peerDependencies'])(
-    'rejects a host request from %s entering a prepared SSR scope',
-    async (declaration) => {
-      const { root, entry } = alternateEntryFixture();
+  it.each([
+    { declaration: 'devDependencies', hoisted: false },
+    { declaration: 'peerDependencies', hoisted: false },
+    { declaration: 'devDependencies', hoisted: true },
+    { declaration: 'dependencies', hoisted: true },
+  ])(
+    'reports the installed slot when a $declaration request enters an SSR scope (hoisted=$hoisted)',
+    async ({ declaration, hoisted }) => {
+      const { root, entry, installRoot } = alternateEntryFixture(false, { hoisted });
       const manifestPath = join(root, 'package.json');
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      manifest[declaration] = { 'legacy-alt': manifest.dependencies['legacy-alt'] };
+      const spec = manifest.dependencies['legacy-alt'];
       delete manifest.dependencies['legacy-alt'];
+      manifest[declaration] = { ...manifest[declaration], 'legacy-alt': spec };
       writeFileSync(manifestPath, JSON.stringify(manifest));
 
-      const shared = realpathSync(join(root, 'node_modules/legacy-alt'));
-      prepareLinkReplacement(root, 'legacy-alt')();
-      const joinScope = prepareLinkReplacement(root, 'legacy-alt', shared);
+      const slot = join(realpathSync(installRoot), 'node_modules/legacy-alt');
+      const shared = realpathSync(slot);
+      prepareLinkReplacement(installRoot, 'legacy-alt')();
+      const joinScope = prepareLinkReplacement(installRoot, 'legacy-alt', shared);
       const building = build({
         root,
         configFile: false,
@@ -797,7 +817,9 @@ describe('SSR alias resolution', () => {
         build: { ssr: entry },
       });
 
-      await expect(building).rejects.toThrow(/legacy-alt changed after configuration/);
+      await expect(building).rejects.toThrow(
+        `The package lookup at ${slot} changed after configuration.`,
+      );
       expect(existsSync(join(root, 'dist/entry.js'))).toBe(false);
     },
   );

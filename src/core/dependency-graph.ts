@@ -3,6 +3,7 @@ import type { PackageJson } from '../types';
 import type { PhysicalPeerRequest } from './planning-types';
 import {
   canonicalPath,
+  findMatchingPackagePaths,
   findPackagePath,
   readPackageJsonCached,
   relativeWithinDirectory,
@@ -81,23 +82,28 @@ function findRootRequests(
     if (!manifest) continue;
 
     const dependencies = { ...manifest.dependencies, ...manifest.optionalDependencies };
-    for (const [name, spec] of Object.entries(dependencies)) {
-      const dependencyPath = findPackagePath(name, directory);
-      if (!dependencyPath) continue;
-      const dependency = canonicalPath(dependencyPath);
-      const requestPath = [...path, name];
-      if (path.length > 0 && names.has(name)) {
-        requests.push({ name, baseDir: directory, parentId: null, rootPath: requestPath });
-      }
-
-      // Follow installed workspace links. Explicit workspace dependencies can
-      // also be injected copies under node_modules.
-      if (dependency === host) continue;
+    const isNestedEntry = (name: string) => path.length > 0 && names.has(name);
+    const isWorkspaceLink = (name: string, dependency: string) => {
+      if (dependency === host) return false;
       const location = relativeWithinDirectory(workspace, dependency);
-      if (location === undefined) continue;
-      const workspaceSpec = typeof spec === 'string' && spec.startsWith('workspace:');
-      if (location.split(sep).includes('node_modules') && !workspaceSpec) {
-        continue;
+      if (location === undefined) return false;
+      // Explicit workspace dependencies can be injected copies under node_modules.
+      const spec = dependencies[name];
+      return (
+        !location.split(sep).includes('node_modules') ||
+        (typeof spec === 'string' && spec.startsWith('workspace:'))
+      );
+    };
+    const resolved = findMatchingPackagePaths(
+      Object.keys(dependencies),
+      directory,
+      (name, dependency) => isNestedEntry(name) || isWorkspaceLink(name, dependency),
+    );
+    for (const [name, dependency] of resolved) {
+      const requestPath = [...path, name];
+      if (isNestedEntry(name)) {
+        requests.push({ name, baseDir: directory, parentId: null, rootPath: requestPath });
+        if (!isWorkspaceLink(name, dependency)) continue;
       }
       const parents = workspaceParents.get(dependency) ?? [];
       parents.push({ from: directory, name });

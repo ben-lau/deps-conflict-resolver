@@ -1871,6 +1871,55 @@ describe('resolution correctness with installed packages', () => {
     expect(resolver.resolveModule('vue', join(legacy, 'index.js'))).toBe('vue26');
   });
 
+  it('reuses workspace analysis until a hoisted request starts reaching a workspace package', async () => {
+    const root = project({ name: 'workspace', workspaces: ['apps/*', 'packages/*'] });
+    const app = join(root, 'apps/host');
+    const bridge = join(root, 'packages/bridge');
+    mkdirSync(app, { recursive: true });
+    mkdirSync(bridge, { recursive: true });
+    writeFileSync(
+      join(app, 'package.json'),
+      JSON.stringify({
+        name: 'host',
+        dependencies: { vue: '3.5.0', vue2: 'npm:vue@2.7.16', legacy: '1.0.0', bridge: '1.0.0' },
+      }),
+    );
+    writeFileSync(
+      join(bridge, 'package.json'),
+      JSON.stringify({ name: 'bridge', version: '1.0.0', dependencies: { legacy: '1.0.0' } }),
+    );
+    pkg(root, 'vue', { version: '3.5.0' });
+    pkg(root, 'vue2', { name: 'vue', version: '2.7.16' });
+    pkg(root, 'legacy', { peerDependencies: { vue: '^2' } });
+    const nestedLegacy = pkg(bridge, 'legacy', { peerDependencies: { vue: '^2' } });
+    const outside = pkg(root, 'bridge-external', { name: 'bridge' });
+    const otherOutside = pkg(root, 'bridge-external-copy', { name: 'bridge' });
+    const slot = join(root, 'node_modules/bridge');
+    const pointTo = (target: string) => {
+      rmSync(slot, { recursive: true, force: true });
+      symlinkSync(target, slot, 'junction');
+    };
+    pointTo(outside);
+
+    const resolver = new DepsConflictResolver({ ...baseOptions(app), offline: true, strict: true });
+    const build = getResolverBuild(resolver);
+    build.trackPackageLookups();
+    build.omitNameProjection();
+    await build.refreshForWatch({});
+    const importer = join(nestedLegacy, 'index.js');
+    expect(resolver.resolveModule('vue', importer)).toBeNull();
+
+    const change = { modifiedFiles: new Set([join(app, 'entry.js')]) };
+    pointTo(otherOutside);
+    await expect(build.refreshForWatch(change)).resolves.toBe(true);
+    pointTo(bridge);
+    await expect(build.refreshForWatch(change)).resolves.toBe(false);
+    expect(resolver.resolveModule('vue', importer)).toBe('vue2');
+    pointTo(outside);
+    await expect(build.refreshForWatch(change)).resolves.toBe(false);
+    expect(resolver.resolveModule('vue', importer)).toBeNull();
+  });
+
   it('applies peerOverrides to trigger conflict resolution and redirect the full physical subtree', async () => {
     const root = project({
       dependencies: { 'broad-legacy': '1.0.0', vue: '3.5.0', vue2: 'npm:vue@2.6.14' },
