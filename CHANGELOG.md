@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.6.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.0...v1.6.1) (2027-02-06)
+
+
+### Bug Fixes
+
+* **core:** publish verified dependency preparation snapshots ([b9da8a0](https://github.com/ben-lau/deps-conflict-resolver/commit/b9da8a0c48a605d38d03976be4f7434f846f459b))
+* **core:** resolve manifests from current package lookup paths ([cf88b34](https://github.com/ben-lau/deps-conflict-resolver/commit/cf88b341df58d58a2327edd3fcbc9cea4b5f8a46))
+* **vite:** align resolution hooks across pre-bundlers ([c6dacc3](https://github.com/ben-lau/deps-conflict-resolver/commit/c6dacc3891efcea6d77ceafb99c3a5a1c2acbeab))
+* **vite:** route resolver logs through the host logger ([c2f4b2d](https://github.com/ben-lau/deps-conflict-resolver/commit/c2f4b2d330581594f0d7070b4bb5d7798df42324))
+
+
+### Performance
+
+* **webpack:** reuse verified analysis during watch builds ([16068e9](https://github.com/ben-lau/deps-conflict-resolver/commit/16068e9a252bc656102d874d5117331fd0220d03))
+
 ## [1.6.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.2...v1.6.0) (2027-01-31)
 
 
