@@ -1,19 +1,14 @@
 import type { AliasMapping, ResolvedOptions, InstallReport } from '../types/index';
 import { createLogger } from '../utils/logger';
-import {
-  fileExists,
-  readPackageJsonCached,
-  findPackagePath,
-  clearPackageJsonCache,
-} from '../utils/fs';
+import { fileExists, readPackageJsonCached, clearPackageJsonCache } from '../utils/fs';
 import { join } from 'path';
-import { lstatSync } from 'node:fs';
 import semver from 'semver';
 import {
   createPackageManagerAdapter,
   installTimeoutMessage,
   type PackageManagerAdapter,
 } from './package-manager-adapter';
+import { findAliasInstallLocation } from './installed-alias-inventory';
 
 const logger = createLogger('package-installer');
 
@@ -95,14 +90,10 @@ export class PackageInstaller {
     };
 
     const verifyAlias = (mapping: AliasMapping): InstalledAliasVerification | undefined => {
-      const local = join(this.options.projectRoot, 'node_modules', mapping.aliasName);
-      let occupied: boolean;
-      try {
-        // A dangling symlink still owns the local slot, even if Node can
-        // resolve a hoisted alias with the same name.
-        occupied = lstatSync(local, { throwIfNoEntry: false }) !== undefined;
-      } catch (error) {
-        logger.debug(`Unable to inspect alias path ${local}: ${String(error)}`);
+      const location = findAliasInstallLocation(mapping.aliasName, this.options.projectRoot);
+      if (!location) return undefined;
+      if (location.accessError !== undefined) {
+        logger.debug(`Unable to inspect alias path ${location.path}: ${location.accessError}`);
         return {
           matches: false,
           actualPackageName: null,
@@ -110,10 +101,11 @@ export class PackageInstaller {
           reason: 'alias-path-inaccessible',
         };
       }
-      const path = occupied ? local : findPackagePath(mapping.aliasName, this.options.projectRoot);
-      return path
-        ? this.verifyInstalledVersion(path, mapping.originalName, mapping.resolvedVersion)
-        : undefined;
+      return this.verifyInstalledVersion(
+        location.path,
+        mapping.originalName,
+        mapping.resolvedVersion,
+      );
     };
     const reportMissing = (mapping: AliasMapping): void => {
       result.success = false;

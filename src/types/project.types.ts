@@ -36,22 +36,6 @@ export interface PackageJson {
 }
 
 /**
- * 已安装依赖的扩展信息
- */
-export interface InstalledPackageInfo {
-  /** 安装时使用的包名（可能是别名） */
-  name: string;
-  /** package.json 中的版本号 */
-  version: string;
-  /** 安装路径 */
-  path: string;
-  /** 实际的包名（如果是 npm 别名安装，这是原始包名） */
-  realName?: string;
-  /** 是否为 npm 别名安装 */
-  isAlias?: boolean;
-}
-
-/**
  * 支持的包管理器类型
  */
 export type PackageManagerType = 'npm' | 'yarn' | 'pnpm';

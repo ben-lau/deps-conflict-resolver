@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createResolver } from '../../src';
 import { DependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { AliasManager } from '../../src/core/alias-manager';
 import type { PhysicalPeerRequest } from '../../src/core/planning-types';
 import type { ResolvedOptions, PackageJson } from '../../src/types';
-import type { InstalledPackageInfo } from '../../src/types';
 import { findBestVersion } from '../../src/utils/semver';
 import semver from 'semver';
 import { promises as fs, realpathSync } from 'fs';
@@ -249,6 +249,41 @@ describe('DependencyAnalyzer optional peer dependencies', () => {
 });
 
 describe('DependencyAnalyzer offline alias reuse', () => {
+  it('rejects an undeclared host copy shadowing a workspace alias with the same name and version', async () => {
+    const workspace = await makeRoot();
+    const projectRoot = join(workspace, 'packages', 'app');
+    const aliasPath = await writeTestPackage(workspace, 'vue2', { name: 'vue', version: '2.7.16' });
+    const shadow = await writeTestPackage(projectRoot, 'vue2', { name: 'vue', version: '2.7.16' });
+    await writeTestPackage(projectRoot, 'legacy', { peerDependencies: { vue: '^2' } });
+    await writeTestPackage(projectRoot, 'vue', { version: '3.5.0' });
+    await fs.writeFile(
+      join(projectRoot, 'package.json'),
+      JSON.stringify({ name: 'app', dependencies: { legacy: '1.0.0', vue: '3.5.0' } }),
+    );
+    await fs.writeFile(
+      join(workspace, 'package.json'),
+      JSON.stringify({ name: 'workspace', dependencies: { vue2: 'npm:vue@2.7.16' } }),
+    );
+    await fs.writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
+    const options = { projectRoot, dependencies: ['legacy'], offline: true, strict: true };
+
+    await expect(createResolver(options)).rejects.toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'AMBIGUOUS_ALIAS_SCOPE', aliases: ['vue2'] })],
+    });
+
+    await fs.rm(shadow, { recursive: true });
+    await fs.symlink(aliasPath, shadow, 'junction');
+    const resolver = await createResolver(options);
+    expect(resolver.getAliasPathMappings()).toEqual([
+      { aliasName: 'vue2', originalName: 'vue', path: aliasPath },
+    ]);
+    expect(resolver.getAnalysisResult()?.aliasMappings[0]?.resolvedVersion).toBe('2.7.16');
+    expect(resolver.getTimings().counts).toMatchObject({
+      registryRequests: 0,
+      packageManagerRuns: 0,
+    });
+  });
+
   it('reuses an installed alias without registry access', async () => {
     const projectRoot = await fs.mkdtemp(join(tmpdir(), 'deps-conflict-resolver-offline-alias-'));
     const firstLevelPackage = 'legacy-vue-package';
@@ -1410,6 +1445,41 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
 });
 
 describe('DependencyAnalyzer alias ownership', () => {
+  it('skips occupied host and workspace slots and a reserved catalog alias', async () => {
+    const workspaceRoot = await makeRoot();
+    const projectRoot = join(workspaceRoot, 'packages', 'app');
+    const manifest = { name: 'app', dependencies: { legacy: '1.0.0', vue: '3.0.0' } };
+    await writeTestPackage(projectRoot, 'vue', { version: '3.0.0' });
+    await writeTestPackage(projectRoot, 'legacy', { peerDependencies: { vue: '^2.6.0' } });
+    await fs.writeFile(join(projectRoot, 'package.json'), JSON.stringify(manifest));
+    await fs.writeFile(join(workspaceRoot, 'package.json'), JSON.stringify({ name: 'workspace' }));
+    await fs.writeFile(
+      join(workspaceRoot, 'pnpm-workspace.yaml'),
+      'packages: [packages/*]\ncatalogs:\n  renderer:\n    aliased-vue2-2: npm:other@1.0.0\n',
+    );
+    const occupied = join(projectRoot, 'node_modules', 'aliased-vue2');
+    const dangling = join(workspaceRoot, 'node_modules', 'aliased-vue-2-6-14');
+    const absent = join(workspaceRoot, 'missing-runtime');
+    await fs.mkdir(occupied);
+    await fs.mkdir(join(workspaceRoot, 'node_modules'));
+    await fs.symlink(absent, dangling, 'junction');
+
+    const result = await new DependencyAnalyzer(
+      { ...physicalOptions, dependencies: ['legacy'], projectRoot, offline: false },
+      manifest,
+      { fetchAllVersions: async () => ['2.6.14'] },
+    ).analyze();
+
+    expect(result.aliasMappings).toEqual([
+      expect.objectContaining({
+        aliasName: 'aliased-vue2-3',
+        installSpec: 'aliased-vue2-3@npm:vue@2.6.14',
+      }),
+    ]);
+    expect(await fs.readdir(occupied)).toEqual([]);
+    expect(await fs.readlink(dangling)).toBe(absent);
+  });
+
   it('reserves project and workspace dependency keys before generating aliases', async () => {
     const workspaceRoot = await fs.mkdtemp(
       join(tmpdir(), 'deps-conflict-resolver-alias-ownership-'),
@@ -1495,613 +1565,170 @@ describe('DependencyAnalyzer alias ownership', () => {
   });
 });
 
-describe('DependencyAnalyzer Alias Detection', () => {
-  const baseOptions: ResolvedOptions = {
-    dependencies: [],
-    projectRoot: '/test/project',
-    autoInstall: true,
-    packageManager: 'npm',
-    registry: 'https://registry.npmjs.org',
-    debug: false,
-    aliasPrefix: 'aliased-',
-    excludeRedirects: {},
-    includeRedirects: {},
-  };
-
-  describe('findExistingAlias via npm alias (realName)', () => {
-    it('should detect and reuse existing npm alias with correct version', async () => {
-      // 模拟已安装的 npm 别名：vue2 -> vue@2.6.14
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue',
-          {
-            name: 'vue',
-            version: '3.2.0',
-            path: '/test/project/node_modules/vue',
-          },
-        ],
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.6.14',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue', // npm 别名安装后，realName 是原始包名
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue: '^3.0.0',
-            vue2: 'npm:vue@2.6.14',
-          },
+describe('DependencyAnalyzer installed alias selection', () => {
+  it.each([
+    ['host', 'vue', 'vue2'],
+    ['host', 'vue', 'aliased-vue2'],
+    ['host', '@scope/runtime', 'aliased-scope-runtime2'],
+    ['workspace', 'vue', 'workspace-vue2'],
+    ['default catalog', 'vue', 'catalog-vue2'],
+    ['named catalog', 'vue', 'catalog-vue2'],
+  ] as const)(
+    'verifies the %s declaration of %s as %s in analysis and offline preparation',
+    async (source, packageName, aliasName) => {
+      const root = await makeRoot();
+      const projectRoot = source === 'host' ? root : join(root, 'packages', 'app');
+      const aliasSpec = 'npm:' + packageName + '@2.6.14';
+      const hostAlias =
+        source === 'host' ? aliasSpec : source === 'default catalog' ? 'catalog:' : undefined;
+      const workspaceAlias = source === 'workspace' ? aliasSpec : 'catalog:legacy';
+      const manifest = {
+        name: 'app',
+        dependencies: {
+          legacy: '1.0.0',
+          [packageName]: '3.5.0',
+          ...(hostAlias && { [aliasName]: hostAlias }),
         },
-      );
+      };
+      const importer = await writeTestPackage(projectRoot, 'legacy', {
+        peerDependencies: { [packageName]: '^2.6.0' },
+      });
+      await writeTestPackage(projectRoot, packageName, { version: '3.5.0' });
+      await fs.writeFile(join(projectRoot, 'package.json'), JSON.stringify(manifest));
 
-      // 使用反射访问私有方法进行测试
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 查找 vue 包的别名，要求版本范围 ^2.6.0
-      const result = await findExistingAliasForRanges('vue', ['^2.6.0'], new Set());
-
-      expect(result).not.toBeNull();
-      expect(result?.name).toBe('vue2');
-      expect(result?.version).toBe('2.6.14');
-    });
-
-    it('should not reuse a local alias whose installed package name differs', async () => {
-      const projectRoot = await fs.mkdtemp(join(tmpdir(), 'deps-conflict-resolver-local-alias-'));
-      const aliasPath = join(projectRoot, 'node_modules', 'aliased-vue2');
-
-      try {
+      if (source !== 'host') {
         await fs.writeFile(
-          join(projectRoot, 'package.json'),
+          join(root, 'package.json'),
           JSON.stringify({
-            name: 'alias-host',
-            version: '1.0.0',
-            dependencies: { 'aliased-vue2': 'npm:vue@2.7.0' },
+            name: 'workspace',
+            ...(!hostAlias && { optionalDependencies: { [aliasName]: workspaceAlias } }),
           }),
-          'utf8',
         );
-        await fs.mkdir(aliasPath, { recursive: true });
-        await fs.writeFile(
-          join(aliasPath, 'package.json'),
-          JSON.stringify({ name: 'different-package', version: '2.7.0' }),
-          'utf8',
-        );
-
-        const analyzer = new DependencyAnalyzer(
-          { ...baseOptions, projectRoot },
-          {
-            name: 'alias-host',
-            version: '1.0.0',
-            dependencies: { 'aliased-vue2': 'npm:vue@2.7.0' },
-          },
-        );
-        const findExistingAliasForRanges = (
-          analyzer as unknown as {
-            findExistingAliasForRanges: (
-              packageName: string,
-              ranges: string[],
-              excludeAliases: Set<string>,
-            ) => { name: string; version: string } | null;
-          }
-        ).findExistingAliasForRanges.bind(analyzer);
-
-        const result = findExistingAliasForRanges('vue', ['^2.7.0'], new Set());
-
-        expect(result).toBeNull();
-      } finally {
-        await fs.rm(projectRoot, { recursive: true, force: true });
+        const catalog =
+          source === 'default catalog'
+            ? 'catalog:\n  ' + aliasName + ': ' + aliasSpec + '\n'
+            : source === 'named catalog'
+              ? 'catalogs:\n  legacy:\n    ' + aliasName + ': ' + aliasSpec + '\n'
+              : '';
+        await fs.writeFile(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n' + catalog);
       }
-    });
+      const provider = hostAlias ? projectRoot : root;
+      const aliasPath = await writeTestPackage(provider, aliasName, {
+        name: packageName,
+        version: '2.6.14',
+      });
+      const options = { ...physicalOptions, dependencies: ['legacy'], projectRoot };
+      const result = await new DependencyAnalyzer(options, manifest).analyze();
 
-    it('should not reuse a workspace alias whose installed package name differs', async () => {
-      const workspaceRoot = await fs.mkdtemp(
-        join(tmpdir(), 'deps-conflict-resolver-workspace-alias-'),
-      );
-      const projectRoot = join(workspaceRoot, 'packages', 'app');
-      const aliasPath = join(workspaceRoot, 'node_modules', 'aliased-vue2');
+      expect(result.aliasMappings).toEqual([
+        expect.objectContaining({
+          originalName: packageName,
+          aliasName,
+          installSpec: '',
+          resolvedVersion: '2.6.14',
+          importerPaths: [importer],
+        }),
+      ]);
+      const resolver = await createResolver({ ...options, strict: true, autoInstall: true });
+      expect(resolver.getAliasPathMappings()).toEqual([
+        { aliasName, originalName: packageName, path: aliasPath },
+      ]);
+      expect(resolver.getTimings().counts).toMatchObject({
+        registryRequests: 0,
+        packageManagerRuns: 0,
+      });
 
-      try {
-        await fs.mkdir(projectRoot, { recursive: true });
-        await fs.writeFile(
-          join(workspaceRoot, 'pnpm-workspace.yaml'),
-          'packages:\n  - packages/*\n',
-          'utf8',
-        );
-        await fs.writeFile(
-          join(workspaceRoot, 'package.json'),
-          JSON.stringify({
-            name: 'workspace-host',
-            version: '1.0.0',
-            dependencies: { 'aliased-vue2': 'npm:vue@2.7.0' },
+      await writeTestPackage(provider, aliasName, { name: 'unrelated', version: '2.6.14' });
+      await expect(createResolver({ ...options, strict: true })).rejects.toMatchObject({
+        diagnostics: [expect.objectContaining({ code: 'OFFLINE_ALIAS_MISSING', packageName })],
+      });
+    },
+  );
+
+  it.each([
+    ['missing alias', undefined, false],
+    ['undeclared alias', '2.6.14', false],
+    ['incompatible alias', '3.0.0', true],
+  ] as const)('reports a %s through offline analysis', async (_label, version, declared) => {
+    const projectRoot = await makeRoot();
+    const manifest = {
+      name: 'app',
+      dependencies: {
+        legacy: '1.0.0',
+        vue: '3.5.0',
+        ...(declared && { 'aliased-vue2': 'npm:vue@3.0.0' }),
+      },
+    };
+    await writeTestPackage(projectRoot, 'legacy', { peerDependencies: { vue: '^2.6.0' } });
+    await writeTestPackage(projectRoot, 'vue', { version: '3.5.0' });
+    if (version) await writeTestPackage(projectRoot, 'aliased-vue2', { name: 'vue', version });
+    await fs.writeFile(join(projectRoot, 'package.json'), JSON.stringify(manifest));
+
+    const result = await new DependencyAnalyzer(
+      { ...physicalOptions, projectRoot, dependencies: ['legacy'] },
+      manifest,
+    ).analyze();
+    expect(result.aliasMappings).toEqual([]);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'OFFLINE_ALIAS_MISSING', packageName: 'vue' }),
+    );
+  });
+
+  it.each(['2.6.14', '2.6.5'] as const)(
+    'checks the installed version %s against every range for one physical importer',
+    async (version) => {
+      const projectRoot = await makeRoot();
+      const manifest = {
+        name: 'app',
+        dependencies: {
+          'legacy-a': 'npm:legacy@1.0.0',
+          'legacy-b': 'npm:legacy@1.0.0',
+          vue: '3.5.0',
+          vue2: 'npm:vue@' + version,
+        },
+      };
+      const importer = await writeTestPackage(projectRoot, 'legacy', {
+        peerDependencies: { vue: '^2.6.0' },
+      });
+      for (const alias of ['legacy-a', 'legacy-b']) {
+        await fs.symlink(importer, join(projectRoot, 'node_modules', alias), 'junction');
+      }
+      await writeTestPackage(projectRoot, 'vue', { version: '3.5.0' });
+      await writeTestPackage(projectRoot, 'vue2', { name: 'vue', version });
+      await fs.writeFile(join(projectRoot, 'package.json'), JSON.stringify(manifest));
+
+      const result = await new DependencyAnalyzer(
+        {
+          ...physicalOptions,
+          projectRoot,
+          dependencies: ['legacy-a', 'legacy-b'],
+          peerOverrides: { 'legacy-b': { vue: '>=2.6.10' } },
+        },
+        manifest,
+      ).analyze();
+      if (version === '2.6.14') {
+        expect(result.aliasMappings).toEqual([
+          expect.objectContaining({
+            aliasName: 'vue2',
+            installSpec: '',
+            resolvedVersion: '2.6.14',
+            importerPaths: [importer],
+            usedBy: ['legacy-a', 'legacy-b'],
           }),
-          'utf8',
+        ]);
+      } else {
+        expect(result.aliasMappings).toEqual([]);
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'OFFLINE_ALIAS_MISSING',
+            packageName: 'vue',
+            requestedBy: ['legacy-a', 'legacy-b'],
+            importerPaths: [importer],
+          }),
         );
-        await fs.mkdir(aliasPath, { recursive: true });
-        await fs.writeFile(
-          join(aliasPath, 'package.json'),
-          JSON.stringify({ name: 'different-package', version: '2.7.0' }),
-          'utf8',
-        );
-
-        const analyzer = new DependencyAnalyzer(
-          { ...baseOptions, projectRoot },
-          { name: 'app', version: '1.0.0' },
-        );
-        const findExistingAliasForRanges = (
-          analyzer as unknown as {
-            findExistingAliasForRanges: (
-              packageName: string,
-              ranges: string[],
-              excludeAliases: Set<string>,
-            ) => { name: string; version: string } | null;
-          }
-        ).findExistingAliasForRanges.bind(analyzer);
-
-        const result = findExistingAliasForRanges('vue', ['^2.7.0'], new Set());
-
-        expect(result).toBeNull();
-      } finally {
-        await fs.rm(workspaceRoot, { recursive: true, force: true });
       }
-    });
-
-    it('should return null when version does not satisfy requirements (no override)', async () => {
-      // 模拟已安装的 npm 别名：aliased-vue2 指向 vue@3.0.0（错误版本）
-      // 新逻辑：版本不匹配时返回 null，不会覆盖已有依赖
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'aliased-vue2',
-          {
-            name: 'aliased-vue2',
-            version: '3.0.0', // 实际安装的是 vue 3.0.0
-            path: '/test/project/node_modules/aliased-vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            'aliased-vue2': 'npm:vue@3.0.0',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 查找 vue 包的别名，要求版本范围 ^2.6.0（不满足 3.0.0）
-      // 新行为：返回 null，不会覆盖 aliased-vue2
-      const result = await findExistingAliasForRanges('vue', ['^2.6.0'], new Set());
-
-      expect(result).toBeNull();
-    });
-
-    it('should collect existing alias names via getExistingAliasNames', async () => {
-      // 测试 getExistingAliasNames 能正确收集已存在的别名名称
-      // 注意：getExistingAliasNames 只从 package.json 的 npm: 协议声明中获取
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'aliased-vue2',
-          {
-            name: 'aliased-vue2',
-            version: '3.0.0',
-            path: '/test/project/node_modules/aliased-vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.6.14',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            'aliased-vue2': 'npm:vue@3.0.0',
-            vue2: 'npm:vue@2.6.14',
-          },
-        },
-      );
-
-      const getExistingAliasNames = (
-        analyzer as unknown as {
-          getExistingAliasNames: (packageName: string) => Promise<Set<string>>;
-        }
-      ).getExistingAliasNames.bind(analyzer);
-
-      const names = await getExistingAliasNames('vue');
-
-      expect(names.size).toBe(2);
-      expect(names.has('aliased-vue2')).toBe(true);
-      expect(names.has('vue2')).toBe(true);
-    });
-  });
-
-  describe('findExistingAliasForRanges via naming pattern', () => {
-    it('should detect alias by simple naming pattern (vue2)', async () => {
-      // 模拟通过 npm: 协议声明的别名
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.6.14',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue2: 'npm:vue@2.6.14',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      const result = await findExistingAliasForRanges('vue', ['^2.0.0'], new Set());
-
-      expect(result).not.toBeNull();
-      expect(result?.name).toBe('vue2');
-    });
-
-    it('should detect alias by prefixed naming pattern (aliased-vue2)', async () => {
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'aliased-vue2',
-          {
-            name: 'aliased-vue2',
-            version: '2.7.0',
-            path: '/test/project/node_modules/aliased-vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            'aliased-vue2': 'npm:vue@2.7.0',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      const result = await findExistingAliasForRanges('vue', ['^2.7.0'], new Set());
-
-      expect(result).not.toBeNull();
-      expect(result?.name).toBe('aliased-vue2');
-      expect(result?.version).toBe('2.7.0');
-    });
-
-    it('should return null when no suitable alias exists', async () => {
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue',
-          {
-            name: 'vue',
-            version: '3.2.0',
-            path: '/test/project/node_modules/vue',
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        { name: 'test', version: '1.0.0' },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 没有 vue2 别名，应该返回 null
-      const result = await findExistingAliasForRanges('vue', ['^2.6.0'], new Set());
-
-      expect(result).toBeNull();
-    });
-  });
-
-  describe('multiple version ranges', () => {
-    it('should find alias satisfying all version ranges', async () => {
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.6.14',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue2: 'npm:vue@2.6.14',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 多个版本范围：^2.6.0 和 >=2.6.10
-      const result = await findExistingAliasForRanges('vue', ['^2.6.0', '>=2.6.10'], new Set());
-
-      expect(result).not.toBeNull();
-      expect(result?.name).toBe('vue2');
-      expect(result?.version).toBe('2.6.14');
-    });
-
-    it('should return null when not all ranges are satisfied (no override)', async () => {
-      // 新逻辑：当版本不满足所有范围时，返回 null，不覆盖已有依赖
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.6.5', // 满足 ^2.6.0 但不满足 >=2.6.10
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue2: 'npm:vue@2.6.5',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 多个版本范围：^2.6.0 和 >=2.6.10
-      // 新行为：返回 null，系统将生成新的别名名称
-      const result = await findExistingAliasForRanges('vue', ['^2.6.0', '>=2.6.10'], new Set());
-
-      expect(result).toBeNull();
-    });
-  });
-
-  describe('scoped packages', () => {
-    it('should handle scoped package aliases', async () => {
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'aliased-scope-pkg1',
-          {
-            name: 'aliased-scope-pkg1',
-            version: '1.0.0',
-            path: '/test/project/node_modules/aliased-scope-pkg1',
-            realName: '@scope/pkg',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            'aliased-scope-pkg1': 'npm:@scope/pkg@1.0.0',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      const result = await findExistingAliasForRanges('@scope/pkg', ['^1.0.0'], new Set());
-
-      expect(result).not.toBeNull();
-      expect(result?.name).toBe('aliased-scope-pkg1');
-    });
-  });
-
-  describe('generateUniqueAliasName', () => {
-    it('should generate unique alias name avoiding conflicts', () => {
-      const analyzer = new DependencyAnalyzer(baseOptions, { name: 'test', version: '1.0.0' });
-
-      const generateUniqueAliasName = (
-        analyzer as unknown as {
-          generateUniqueAliasName: (
-            packageName: string,
-            version: string,
-            existingNames: Set<string>,
-          ) => string;
-        }
-      ).generateUniqueAliasName.bind(analyzer);
-
-      // 无冲突时，使用基础名称
-      const name1 = generateUniqueAliasName('vue', '2.6.14', new Set());
-      expect(name1).toBe('aliased-vue2');
-
-      // 存在同名时，使用完整版本号后缀
-      const name2 = generateUniqueAliasName('vue', '2.6.14', new Set(['aliased-vue2']));
-      expect(name2).toBe('aliased-vue-2-6-14');
-
-      // 完整版本号也冲突时，使用数字后缀
-      const name3 = generateUniqueAliasName(
-        'vue',
-        '2.6.14',
-        new Set(['aliased-vue2', 'aliased-vue-2-6-14']),
-      );
-      expect(name3).toBe('aliased-vue2-2');
-    });
-  });
+    },
+  );
 
   it('reuses an alias for the conflicting importer and reports every peer request', async () => {
     const projectRoot = await makeRoot();

@@ -4,7 +4,6 @@ import type {
   PackageJson,
   ResolvedOptions,
   AnalysisResult,
-  WorkspaceAliasInfo,
   ResolverDiagnostic,
 } from '../types/index';
 import { createLogger } from '../utils/logger';
@@ -13,11 +12,11 @@ import {
   readPackageJsonCached,
   findPackagePath,
   clearPackageJsonCache,
-  fileExists,
 } from '../utils/fs';
 import type { PreparationMetrics } from '../utils/preparation-metrics';
 import { captureNameProjection } from './analysis-projection';
 import { createWorkspaceDetector, WorkspaceDetector } from './workspace-detector';
+import { InstalledAliasInventory, type InstalledAlias } from './installed-alias-inventory';
 import {
   compare,
   satisfies,
@@ -26,8 +25,6 @@ import {
   rangesIntersect,
   findIntersection,
   findBestVersion,
-  generateAliasName,
-  createAliasInstallSpec,
 } from '../utils/semver';
 import {
   getRuntimeDependencySpec,
@@ -100,23 +97,6 @@ function commonVersionIndices(left: Set<number>, right: Set<number>): Set<number
   return left === right ? left : new Set([...left].filter((index) => right.has(index)));
 }
 
-/**
- * 已存在的别名信息（从 package.json 的 npm: 协议解析得到）
- */
-
-interface ExistingAliasMatch {
-  name: string;
-  version: string;
-  /** 已安装 alias 的实际包目录；同名 alias 可能来自不同 scope */
-  installedPath: string;
-  scope: 'local' | 'workspace';
-}
-
-interface AliasInventory {
-  observed: ExistingAliasMatch[];
-  visible: ExistingAliasMatch[];
-}
-
 type PeerRedirects = (peerName: string) => readonly PlannedAliasMapping[];
 
 type PeerCompatibility = 'compatible' | 'unresolved' | 'consumer-mismatch';
@@ -133,24 +113,8 @@ interface EntryPeerRequest {
 }
 
 export class DependencyAnalyzer {
-  private options: ResolvedOptions;
-  /** 主项目声明的依赖及其原始版本规格 */
-  private declaredDeps: Record<string, string>;
-  /**
-   * 已存在的别名映射：真实包名 -> 别名信息列表
-   * 从 package.json 的 npm:package@version 格式解析得到
-   * 这是最准确的别名识别方式
-   */
-  private existingAliasesMap: Map<string, string[]> = new Map();
-  private aliasInventory = new Map<string, AliasInventory>();
-  /** Workspace 检测器（用于 catalog 协议解析和 workspace 别名查找） */
-  private workspaceDetector: WorkspaceDetector;
-  /** Workspace 级别的别名缓存 */
-  private workspaceAliasesCache: Map<string, WorkspaceAliasInfo[]> = new Map();
-  /** workspace 根目录 package.json 声明的依赖（dependencies/devDependencies），用于“声明判断”合并 */
-  private workspaceRootDeclaredDeps: Record<string, string> = {};
-  /** 是否已加载 workspaceRootDeclaredDeps */
-  private workspaceRootDeclaredLoaded = false;
+  private aliasInventory: InstalledAliasInventory | null = null;
+  private readonly workspaceDetector: WorkspaceDetector;
   /** 当前 analyze 使用的按安装路径区分的依赖图 */
   private dependencyGraph: InstalledDependencyGraph | null = null;
   private readonly peerAliasRequests = new Map<string, PlannedPeerRequests>();
@@ -160,113 +124,21 @@ export class DependencyAnalyzer {
   private watchFiles = new Set<string>();
 
   constructor(
-    options: ResolvedOptions,
-    mainPackageJson: PackageJson,
+    private readonly options: ResolvedOptions,
+    private readonly mainPackageJson: PackageJson,
     /** 可选：注册表访问适配器（主要用于离线分析和测试） */
     registryClient: RegistryClient = new NpmRegistryClient(undefined, options),
+    private readonly preparedAliases: readonly PlannedAliasMapping[] = [],
   ) {
-    this.options = options;
     this.registryClient = registryClient;
-    this.declaredDeps = {
-      ...mainPackageJson.dependencies,
-      ...mainPackageJson.devDependencies,
-      ...mainPackageJson.optionalDependencies,
-    };
-    // 初始化 workspace 检测器
     this.workspaceDetector = createWorkspaceDetector(options.projectRoot, this.watchFiles);
-
-    // 解析 package.json 中的 npm: 协议别名
-    this.parseExistingAliases();
   }
 
-  /**
-   * 统一封装：在指定 baseDir 下解析包安装路径并读取 package.json
-   * - 用于收敛 findPackagePath + readPackageJsonCached 的重复逻辑
-   * - 返回 { packagePath: null } 表示无法 resolve 到该包
-   * - 返回 { packagePath, pkgJson: null } 表示找到了目录但 package.json 无法读取/解析
-   */
-  private resolvePackageJson(
-    packageName: string,
-    baseDir: string,
-  ): { packagePath: string | null; pkgJson: PackageJson | null } {
+  private readVisibleManifest(packageName: string, baseDir: string): PackageJson | null {
     const packagePath = findPackagePath(packageName, baseDir);
-    if (!packagePath) {
-      return { packagePath: null, pkgJson: null };
-    }
-
-    const pkgJson = readPackageJsonCached(packagePath);
+    if (!packagePath) return null;
     this.watchFiles.add(join(canonicalPath(packagePath), 'package.json'));
-    return { packagePath, pkgJson };
-  }
-
-  /**
-   * 加载 workspace 根目录 package.json 声明的依赖（dependencies/devDependencies）
-   *
-   * 目的：在 monorepo/workspace 场景下，“主工程声明”需要合并当前包与 workspace 根的声明，
-   * 与 WorkspaceDetector 的 workspaceRoot 判断逻辑保持一致。
-   */
-  private ensureWorkspaceRootDeclaredDepsLoaded(): void {
-    if (this.workspaceRootDeclaredLoaded) {
-      return;
-    }
-    this.workspaceRootDeclaredLoaded = true;
-
-    const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
-    if (!workspaceRoot || workspaceRoot === this.options.projectRoot) {
-      return;
-    }
-
-    const rootPkgJson = readPackageJsonCached(workspaceRoot);
-    if (!rootPkgJson) {
-      return;
-    }
-
-    this.workspaceRootDeclaredDeps = {
-      ...rootPkgJson.dependencies,
-      ...rootPkgJson.devDependencies,
-      ...rootPkgJson.optionalDependencies,
-    };
-  }
-
-  /**
-   * 判断某个包是否在“主工程”声明（dependencies/devDependencies）
-   *
-   * 默认行为（与 workspace 判断逻辑一致）：
-   * - 非 workspace：只看当前 projectRoot 的 package.json
-   * - workspace/monorepo：合并 projectRoot + workspaceRoot 两处 package.json 的声明
-   */
-  private isDeclaredInMainProject(packageName: string): boolean {
-    return (
-      Object.prototype.hasOwnProperty.call(this.declaredDeps, packageName) ||
-      Object.prototype.hasOwnProperty.call(this.workspaceRootDeclaredDeps, packageName)
-    );
-  }
-
-  /**
-   * 解析 package.json 中的 npm: 协议别名
-   * 格式：aliasName: "npm:realPackage@version"
-   * 这是识别别名最准确的方式
-   */
-  private parseExistingAliases(): void {
-    for (const [aliasName, versionSpec] of Object.entries(this.declaredDeps)) {
-      if (typeof versionSpec !== 'string') continue;
-
-      // 解析 npm:package@version 格式（支持 scoped packages: npm:@scope/package@version）
-      const parsed = parseNpmAlias(versionSpec);
-      if (parsed) {
-        const [targetPackage, version] = parsed;
-
-        const existing = this.existingAliasesMap.get(targetPackage) ?? [];
-        existing.push(aliasName);
-        this.existingAliasesMap.set(targetPackage, existing);
-
-        logger.debug(`Found npm alias: ${aliasName} -> ${targetPackage}@${version}`);
-      }
-    }
-
-    if (this.existingAliasesMap.size > 0) {
-      logger.debug(`Found ${this.existingAliasesMap.size} npm: protocol aliases`);
-    }
+    return readPackageJsonCached(packagePath);
   }
 
   /**
@@ -281,7 +153,8 @@ export class DependencyAnalyzer {
   }): Promise<PlannedAnalysisResult> {
     logger.debug('Starting dependency analysis...');
     this.watchFiles.clear();
-    this.watchFiles.add(join(this.options.projectRoot, 'package.json'));
+    this.diagnostics = [];
+    this.workspaceDetector.reset();
 
     const warnedSelectors = options?.warnedPeerOverrideSelectors;
     for (const invalidKey of findInvalidPeerOverrideKeys(this.options.peerOverrides)) {
@@ -293,14 +166,15 @@ export class DependencyAnalyzer {
     }
 
     try {
-      // 预加载 workspaceRoot 的声明依赖（用于后续“已声明”判断合并）
-      this.ensureWorkspaceRootDeclaredDepsLoaded();
-      const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
-      if (workspaceRoot) {
-        this.watchFiles.add(join(workspaceRoot, 'package.json'));
-        const workspaceFile = join(workspaceRoot, 'pnpm-workspace.yaml');
-        if (fileExists(workspaceFile)) this.watchFiles.add(workspaceFile);
-      }
+      const inventory = new InstalledAliasInventory(
+        this.options,
+        this.mainPackageJson,
+        this.workspaceDetector,
+        this.watchFiles,
+        this.preparedAliases,
+      );
+      this.aliasInventory = inventory;
+      const { workspaceRoot } = inventory;
 
       // 先建立按真实安装路径标识的完整图。后续所有关系判断都从该图读取。
       const buildGraph = () =>
@@ -392,11 +266,7 @@ export class DependencyAnalyzer {
       if (options?.clearCache !== false) clearPackageJsonCache();
 
       // 清理仅在分析期间使用的内部状态，允许 GC 回收
-      this.existingAliasesMap.clear();
-      this.aliasInventory.clear();
-      this.workspaceAliasesCache.clear();
-      this.workspaceRootDeclaredDeps = {};
-      this.declaredDeps = {};
+      this.aliasInventory = null;
       this.peerAliasRequests.clear();
       this.dependencyGraph = null;
     }
@@ -488,7 +358,7 @@ export class DependencyAnalyzer {
     for (const [packageName, entries] of peerDepsMap) {
       const requestedBy = entries.map(({ request }) => request);
       // 只有宿主声明的 peer 才参与宿主版本冲突和自动安装别名。
-      const isDeclared = this.isDeclaredInMainProject(packageName);
+      const isDeclared = this.aliasInventory!.hasDeclaration(packageName);
 
       // 获取主工程已安装的版本（从 node_modules 读取实际版本）
       // 只有声明过的包才会参与冲突判定
@@ -700,8 +570,8 @@ export class DependencyAnalyzer {
    * 返回 null 表示包未安装
    */
   private getMainProjectVersion(packageName: string): string | null {
-    const { pkgJson } = this.resolvePackageJson(packageName, this.options.projectRoot);
-    return pkgJson?.version?.length ? pkgJson.version : null;
+    const manifest = this.readVisibleManifest(packageName, this.options.projectRoot);
+    return manifest?.version?.length ? manifest.version : null;
   }
 
   /**
@@ -835,14 +705,12 @@ export class DependencyAnalyzer {
         lookupConsumers(plan, peer).flatMap(({ redirects }) => redirects);
       const availableNames = new Set(usedAliasNames);
       availableNames.delete(aliasName);
-      const declaredNames = this.getExistingAliasNames(originalName);
       const select = (versions: string[]) =>
         this.planAliasMappingForGroup(
           originalName,
           plan.consumers,
           ranges,
           versions,
-          declaredNames,
           availableNames,
           peerRedirects,
         );
@@ -1029,7 +897,7 @@ export class DependencyAnalyzer {
     const requests = plan.consumers;
     const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
     const used = new Set(plans.map(({ mapping }) => mapping.aliasName));
-    for (const { name, version } of this.getAliasInventory(originalName).visible) {
+    for (const { name, version } of this.aliasInventory!.discover(originalName).candidates) {
       if (!used.has(name) && ranges.every((range) => satisfies(version, range))) {
         yield { aliasName: name, version, installSpec: '', requests };
       }
@@ -1037,21 +905,14 @@ export class DependencyAnalyzer {
     const versions = versionsByPackage.get(originalName);
     if (!versions || this.options.offline) return;
     if (plan.mapping.installSpec) used.delete(aliasName);
-    const reserved = new Set([
-      ...used,
-      ...this.getExistingAliasNames(originalName),
-      ...this.getReservedDependencyNames(),
-    ]);
     for (const version of findIntersection(versions, ranges).sort((a, b) => compare(b, a))) {
       if (version === resolvedVersion) continue;
       // An absent manifest would require a new request for each speculative version.
       if (!this.registryClient.getCachedManifest?.(originalName, version, this.options.registry))
         continue;
-      const name = this.generateUniqueAliasName(originalName, version, reserved);
       yield {
-        aliasName: name,
+        ...this.aliasInventory!.planInstall(originalName, version, used),
         version,
-        installSpec: createAliasInstallSpec(name, originalName, version),
         requests,
       };
     }
@@ -1069,84 +930,14 @@ export class DependencyAnalyzer {
   ): Promise<PlannedAlias[]> {
     logger.debug(`Creating alias for "${packageName}"`);
 
-    // 输出 workspace 检测结果
-    const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
-    if (workspaceRoot) {
-      logger.debug(`  Workspace root detected: ${workspaceRoot}`);
-      const wsAliases = this.findWorkspaceAliasesForPackage(packageName);
-      if (wsAliases.length > 0) {
-        logger.debug(`  Found ${wsAliases.length} workspace alias(es) for ${packageName}:`);
-        for (const a of wsAliases) {
-          logger.debug(
-            `    - ${a.aliasName}: npm:${packageName}@${a.versionSpec} (defined in: ${a.definedIn})`,
-          );
-        }
-      } else {
-        logger.debug(
-          `  No workspace aliases found for ${packageName} (expected npm:${packageName}@version format in root package.json)`,
-        );
-      }
-    } else {
-      logger.debug(`  Not in a monorepo workspace`);
-    }
-
-    // 输出当前项目已有的本地别名
-    const localAliases = this.existingAliasesMap.get(packageName);
-    if (localAliases && localAliases.length > 0) {
-      logger.debug(`  Found ${localAliases.length} local alias(es) for ${packageName}:`);
-      for (const name of localAliases) {
-        logger.debug(`    - ${name}: ${this.declaredDeps[name]}`);
-      }
-    }
-
-    // 获取已存在的别名（用于复用和避免命名冲突）
-    const existingAliasNames = this.getExistingAliasNames(packageName);
-    // Names are reserved across all conflicts in this analysis generation.
-
-    // 先收集所有真实已安装的别名身份，再按范围筛选候选。否则当同名
-    // alias 只有一个满足当前范围时，另一条物理路径会被过滤掉，运行时
-    // 仍可能按项目根目录解析到错误的包。
-    const installedAliasMatches = this.getAliasInventory(packageName).observed;
-    const installedAliasesByName = new Map<string, ExistingAliasMatch[]>();
-    for (const installedAlias of installedAliasMatches) {
-      const aliases = installedAliasesByName.get(installedAlias.name);
-      if (aliases) {
-        aliases.push(installedAlias);
-      } else {
-        installedAliasesByName.set(installedAlias.name, [installedAlias]);
-      }
-    }
-
-    for (const [aliasName, aliases] of installedAliasesByName) {
-      const identities = new Set(
-        aliases.map((alias) => `${canonicalPath(alias.installedPath)}\0${alias.version}`),
-      );
-      if (identities.size < 2) continue;
-
-      this.diagnostics.push({
-        code: 'AMBIGUOUS_ALIAS_SCOPE',
-        severity: 'error',
-        packageName,
-        aliases: [aliasName],
-        message: 'Alias resolves to multiple installed identities: ' + aliasName,
-      });
-      logger.warn(
-        `Alias reuse skipped: ${JSON.stringify({
-          code: 'AMBIGUOUS_ALIAS_SCOPE',
-          packageName,
-          aliasName,
-          candidates: aliases.map((alias) => ({
-            installedPath: alias.installedPath,
-            scope: alias.scope,
-            version: alias.version,
-          })),
-        })}`,
-      );
+    const { ambiguity } = this.aliasInventory!.discover(packageName);
+    if (ambiguity) {
+      this.diagnostics.push(ambiguity);
       return [];
     }
 
     // An existing alias must satisfy every request from the physical importer.
-    const reusedAliasGroups = new Map<ExistingAliasMatch, PhysicalPeerRequest[]>();
+    const reusedAliasGroups = new Map<InstalledAlias, PhysicalPeerRequest[]>();
     const unresolvedGroups: PhysicalPeerRequest[][] = [];
     for (const [importer, requests] of groupRequestsByImporter(aliasRequests)) {
       const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
@@ -1289,7 +1080,6 @@ export class DependencyAnalyzer {
         group,
         groupRanges,
         versions,
-        existingAliasNames,
         usedAliasNames,
       );
 
@@ -1375,7 +1165,6 @@ export class DependencyAnalyzer {
     group: readonly PhysicalPeerRequest[],
     groupRanges: string[],
     versions: string[],
-    existingAliasNames: Set<string>,
     usedAliasNames: Set<string>,
     peerRedirects?: PeerRedirects,
   ): AliasGroup | null {
@@ -1414,17 +1203,12 @@ export class DependencyAnalyzer {
     }
 
     // 3. 生成新的别名名称
-    const combinedExisting = new Set([
-      ...existingAliasNames,
-      ...usedAliasNames,
-      ...this.getReservedDependencyNames(),
-    ]);
     const cachedManifest = (version: string) =>
       this.registryClient.getCachedManifest?.(packageName, version, this.options.registry);
     const compatiblePeers = (version: string, manifest: PackageJson) =>
       this.checkPeerCompatibility(
         manifest,
-        this.generateUniqueAliasName(packageName, version, combinedExisting),
+        this.aliasInventory!.planInstall(packageName, version, usedAliasNames).aliasName,
         this.options.projectRoot,
         group,
         peerRedirects,
@@ -1439,8 +1223,11 @@ export class DependencyAnalyzer {
       if (peerRedirects && !alternative) return null;
       bestVersion = alternative ?? bestVersion;
     }
-    const aliasName = this.generateUniqueAliasName(packageName, bestVersion, combinedExisting);
-    const installSpec = createAliasInstallSpec(aliasName, packageName, bestVersion);
+    const { aliasName, installSpec } = this.aliasInventory!.planInstall(
+      packageName,
+      bestVersion,
+      usedAliasNames,
+    );
 
     logger.debug(`    New alias: ${aliasName}@${bestVersion}`);
 
@@ -1452,83 +1239,28 @@ export class DependencyAnalyzer {
     };
   }
 
-  /**
-   * Keep identities observed in both declaration scopes for ambiguity checks.
-   * Reuse checks use one host-visible candidate per alias name.
-   */
-  private getAliasInventory(packageName: string): AliasInventory {
-    const cached = this.aliasInventory.get(packageName);
-    if (cached) return cached;
-    const observed: ExistingAliasMatch[] = [];
-    const visibleByName = new Map<string, ExistingAliasMatch>();
-
-    for (const aliasName of this.existingAliasesMap.get(packageName) ?? []) {
-      const { packagePath, pkgJson } = this.resolvePackageJson(aliasName, this.options.projectRoot);
-      if (!packagePath || pkgJson?.name !== packageName || !pkgJson.version) continue;
-      const match: ExistingAliasMatch = {
-        name: aliasName,
-        version: pkgJson.version,
-        installedPath: packagePath,
-        scope: 'local',
-      };
-      observed.push(match);
-      visibleByName.set(aliasName, match);
-    }
-
-    const host = this.options.projectRoot;
-    const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
-    for (const { aliasName } of this.findWorkspaceAliasesForPackage(packageName)) {
-      const workspaceAssignment = workspaceRoot
-        ? this.resolvePackageJson(aliasName, workspaceRoot)
-        : null;
-      const hostAssignment =
-        workspaceRoot === host ? workspaceAssignment! : this.resolvePackageJson(aliasName, host);
-      const asMatch = ({
-        packagePath,
-        pkgJson,
-      }: typeof hostAssignment): ExistingAliasMatch | null =>
-        packagePath && pkgJson?.name === packageName && pkgJson.version
-          ? {
-              name: aliasName,
-              version: pkgJson.version,
-              installedPath: packagePath,
-              scope: 'workspace',
-            }
-          : null;
-      const declared = asMatch(
-        workspaceAssignment?.packagePath ? workspaceAssignment : hostAssignment,
-      );
-      if (declared) observed.push(declared);
-      const reusable = asMatch(hostAssignment);
-      if (reusable && !visibleByName.has(aliasName)) visibleByName.set(aliasName, reusable);
-    }
-
-    const visible = [...visibleByName.values()].sort((a, b) =>
-      a.scope === b.scope
-        ? compare(b.version, a.version) || a.name.localeCompare(b.name)
-        : a.scope.localeCompare(b.scope),
-    );
-    const inventory = { observed, visible };
-    this.aliasInventory.set(packageName, inventory);
-    return inventory;
-  }
-
   private findExistingAliasForRanges(
     packageName: string,
     ranges: string[],
     excludeAliases: Set<string>,
     consumers: readonly PhysicalPeerRequest[],
     peerRedirects?: PeerRedirects,
-  ): ExistingAliasMatch | null {
-    let fallback: ExistingAliasMatch | null = null;
+  ): InstalledAlias | null {
+    let fallback: InstalledAlias | null = null;
     const canPrepareReplacement = this.options.autoInstall && !this.options.offline;
-    for (const candidate of this.getAliasInventory(packageName).visible) {
+    for (const candidate of this.aliasInventory!.discover(packageName).candidates) {
       if (
         excludeAliases.has(candidate.name) ||
         !ranges.every((range) => satisfies(candidate.version, range))
       )
         continue;
-      const compatibility = this.checkInstalledAliasPeers(candidate, consumers, peerRedirects);
+      const compatibility = this.checkPeerCompatibility(
+        candidate.manifest,
+        candidate.name,
+        candidate.installedPath,
+        consumers,
+        peerRedirects,
+      );
       if (compatibility === 'compatible') return candidate;
       // Keep installed matches for diagnostics unless preparation can look
       // for a replacement for a known consumer mismatch.
@@ -1537,23 +1269,6 @@ export class DependencyAnalyzer {
       }
     }
     return fallback;
-  }
-
-  private checkInstalledAliasPeers(
-    candidate: ExistingAliasMatch,
-    consumers: readonly PhysicalPeerRequest[],
-    peerRedirects?: PeerRedirects,
-  ): PeerCompatibility {
-    const manifest = readPackageJsonCached(candidate.installedPath);
-    return manifest
-      ? this.checkPeerCompatibility(
-          manifest,
-          candidate.name,
-          candidate.installedPath,
-          consumers,
-          peerRedirects,
-        )
-      : 'unresolved';
   }
 
   private checkPeerCompatibility(
@@ -1601,8 +1316,8 @@ export class DependencyAnalyzer {
             ) ?? [])
           : [];
       if (shared.length === 0) {
-        const { pkgJson } = this.resolvePackageJson(peerName, baseDir);
-        if (matchesProvider(pkgJson, name, range)) continue;
+        const provider = this.readVisibleManifest(peerName, baseDir);
+        if (matchesProvider(provider, name, range)) continue;
       } else if (
         name !== peerName ||
         shared.some(({ requiredRange }) => !rangesIntersect(requiredRange, range))
@@ -1613,7 +1328,7 @@ export class DependencyAnalyzer {
         compatibility = 'unresolved';
         continue;
       }
-      const installed = this.getAliasInventory(peerName).visible.filter(({ version }) =>
+      const installed = this.aliasInventory!.discover(peerName).candidates.filter(({ version }) =>
         shared.length > 0
           ? shared.every(({ requiredRange }) => satisfies(version, requiredRange))
           : planned.all.some(({ requiredRange }) => satisfies(version, requiredRange)),
@@ -1627,92 +1342,6 @@ export class DependencyAnalyzer {
         compatibility = 'unresolved';
     }
     return compatibility;
-  }
-
-  /**
-   * 查找 workspace 级别的别名（带缓存）
-   */
-  private findWorkspaceAliasesForPackage(packageName: string): WorkspaceAliasInfo[] {
-    // 检查缓存
-    if (this.workspaceAliasesCache.has(packageName)) {
-      return this.workspaceAliasesCache.get(packageName)!;
-    }
-
-    // 从 workspace 检测器获取别名
-    const aliases = this.workspaceDetector.findWorkspaceAliases(packageName);
-    this.workspaceAliasesCache.set(packageName, aliases);
-
-    return aliases;
-  }
-
-  /**
-   * 生成唯一的别名名称，避免与已存在的别名冲突
-   */
-  private generateUniqueAliasName(
-    packageName: string,
-    version: string,
-    existingNames: Set<string>,
-  ): string {
-    const baseName = `${this.options.aliasPrefix}${generateAliasName(packageName, version)}`;
-
-    // 如果基础名称不冲突，直接使用
-    if (!existingNames.has(baseName)) {
-      return baseName;
-    }
-
-    // 否则添加后缀直到找到唯一名称
-    // 使用更完整的版本号作为后缀
-    const versionSuffix = version.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const nameWithVersion = `${this.options.aliasPrefix}${packageName.replace(/^@/, '').replace(/\//g, '-')}-${versionSuffix}`;
-
-    if (!existingNames.has(nameWithVersion)) {
-      return nameWithVersion;
-    }
-
-    // 最后尝试数字后缀
-    let counter = 2;
-    while (existingNames.has(`${baseName}-${counter}`)) {
-      counter++;
-    }
-
-    return `${baseName}-${counter}`;
-  }
-
-  /**
-   * 获取包的所有已存在的别名名称（不管版本是否符合）
-   * 用于生成新别名时避免命名冲突
-   *
-   * 包含当前项目和 workspace 级别的别名
-   */
-  private getExistingAliasNames(packageName: string): Set<string> {
-    const names = new Set<string>();
-
-    // 1. 从当前项目 package.json 的 npm: 协议解析的别名中获取
-    for (const aliasName of this.existingAliasesMap.get(packageName) ?? []) names.add(aliasName);
-
-    // 2. 从 workspace 级别获取别名名称
-    const workspaceAliases = this.findWorkspaceAliasesForPackage(packageName);
-    for (const wsAlias of workspaceAliases) {
-      names.add(wsAlias.aliasName);
-    }
-
-    return names;
-  }
-
-  /**
-   * Return every dependency key that the host or its workspace root owns.
-   *
-   * Generated aliases share the package namespace with ordinary dependency
-   * keys. Keeping the complete set here prevents a generated alias from
-   * silently replacing an unrelated dependency declared by the user.
-   */
-  private getReservedDependencyNames(): Set<string> {
-    this.ensureWorkspaceRootDeclaredDepsLoaded();
-
-    return new Set([
-      ...Object.keys(this.declaredDeps),
-      ...Object.keys(this.workspaceRootDeclaredDeps),
-    ]);
   }
 }
 
@@ -1729,25 +1358,5 @@ export function createDependencyAnalyzer(
     throw new Error(`Could not read package.json at ${options.projectRoot}`);
   }
 
-  // Package managers may be configured not to save dependencies. Keep aliases
-  // verified by this preparation available to the fresh analysis, while still
-  // checking their actual installed identity and honoring real declarations.
-  const declared = {
-    ...mainPackageJson.dependencies,
-    ...mainPackageJson.devDependencies,
-    ...mainPackageJson.optionalDependencies,
-  };
-  const additional = Object.fromEntries(
-    preparedAliases
-      .filter((mapping) => !Object.hasOwn(declared, mapping.aliasName))
-      .map((mapping) => [
-        mapping.aliasName,
-        'npm:' + mapping.originalName + '@' + mapping.resolvedVersion,
-      ]),
-  );
-  return new DependencyAnalyzer(
-    options,
-    { ...mainPackageJson, devDependencies: { ...additional, ...mainPackageJson.devDependencies } },
-    registryClient,
-  );
+  return new DependencyAnalyzer(options, mainPackageJson, registryClient, preparedAliases);
 }
