@@ -130,11 +130,9 @@
 - Webpack `done` hook 中的错误不应抛出
 - Webpack 开启 `strict` 时将初始化错误交给编译器。核心 resolver 与 Vite 插件将初始化错误交给调用方
 
-### 13. Vite 插件需要处理 esbuild 版本差异
+### 13. 预构建重定向使用构建器的原生解析
 
-**问题**：esbuild 0.17+ 提供了 `build.resolve` API，但更早版本没有。直接调用会在旧版 esbuild 上崩溃。
-
-**方案**：运行时检测 `typeof build.resolve === 'function'`，旧版降级为从工程根目录进行 Node 解析；Vite 8 使用原生 Rolldown resolveId 适配，而非依赖 esbuild 插件的兼容转换。
+最低支持的 Vite 4.0.0 使用 esbuild 0.16，客户端和受支持的 SSR 预构建均可调用 `build.resolve`。调用时传递导入类型、原导入方和解析目录，保留条件导出、外置标志、命名空间、`sideEffects`、后缀和诊断。Vite 8 通过原生 Rolldown `resolveId` 和 `this.resolve` 保留对应信息。
 
 ### 14. Vite 插件在 dev/build 模式下应可独立开关
 

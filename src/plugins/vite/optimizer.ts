@@ -1,7 +1,6 @@
 import type { Environment, Plugin } from 'vite';
 import type { Plugin as EsbuildPlugin } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import {
   getResolverBuild,
@@ -151,32 +150,20 @@ function esbuildPlugin(
         const target = redirected?.target ?? args.path;
         const resolveDir =
           redirected?.source === 'alias' ? projectRoot : args.resolveDir || dirname(args.importer);
-        if (typeof build.resolve === 'function') {
-          // Preserve external/namespace/sideEffects/suffix and diagnostics.
-          const resolution = build.resolve(target, {
-            kind: args.kind,
-            resolveDir,
-            importer: args.importer,
-            pluginData: resolvingRedirect,
-          });
-          return verifyPeer || verifyAlias
-            ? resolution.then((result) => {
-                verifyResolvedAlias(verifyAlias, result.path, result.external);
-                verifyPeer?.(result.path, result.external);
-                return result;
-              })
-            : resolution;
-        }
-        try {
-          const path = createRequire(join(resolveDir, 'package.json')).resolve(target);
-          verifyAlias?.(path);
-          verifyPeer?.(path);
-          return { path };
-        } catch (error) {
-          return {
-            errors: [{ text: 'Cannot resolve ' + target + ': ' + String(error) }],
-          };
-        }
+        // Preserve external/namespace/sideEffects/suffix and diagnostics.
+        const resolution = build.resolve(target, {
+          kind: args.kind,
+          resolveDir,
+          importer: args.importer,
+          pluginData: resolvingRedirect,
+        });
+        return verifyPeer || verifyAlias
+          ? resolution.then((result) => {
+              verifyResolvedAlias(verifyAlias, result.path, result.external);
+              verifyPeer?.(result.path, result.external);
+              return result;
+            })
+          : resolution;
       });
     },
   };
