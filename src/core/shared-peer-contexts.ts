@@ -1,13 +1,13 @@
 import { join } from 'node:path';
 import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
-import type { PlannedAliasMapping } from './planning-types';
+import type { PlannedAlias, PlannedAliasMapping } from './planning-types';
 import {
+  getInstalledDependency,
   getInstalledDependencyRequirements,
   type InstalledDependencyGraph,
   type InstalledPackageNode,
 } from './dependency-graph';
 import { createDirectoryScopeMatcher } from './scope-paths';
-import { createWorkspaceDetector, type WorkspaceDetector } from './workspace-detector';
 import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/fs';
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
 import { isValidRange, satisfies } from '../utils/semver';
@@ -51,32 +51,32 @@ function matchesPackageName(node: InstalledPackageNode, names: readonly string[]
  */
 export function validateSharedPeerContexts(
   graph: InstalledDependencyGraph,
-  mappings: readonly PlannedAliasMapping[],
+  plans: readonly PlannedAlias[],
   options: ResolvedOptions,
   diagnostics: ResolverDiagnostic[],
-  watchFiles?: Set<string>,
-  workspaceDetector?: Pick<WorkspaceDetector, 'resolveVersionSpec'>,
-  inheritedMismatchesByAlias?: ReadonlyMap<string, readonly string[]>,
+  watchFiles: Set<string>,
+  detector: VersionSpecResolver,
 ): void {
-  if (mappings.length === 0) return;
+  if (plans.length === 0) return;
   const host = readPackageJsonCached(options.projectRoot);
   const hostConsumers = findHostConsumers(graph, host, options.projectRoot);
   if (
     graph.roots.length < 2 &&
     graph.rootRequests.size < 2 &&
     hostConsumers.length === 0 &&
-    !inheritedMismatchesByAlias?.size &&
-    !mappings.some((mapping) => mapping.excludedImporterPaths?.length)
+    !plans.some(
+      ({ mapping, inheritedMismatches }) =>
+        inheritedMismatches.length > 0 || mapping.excludedImporterPaths?.length,
+    )
   ) {
     return;
   }
-  const detector = workspaceDetector ?? createWorkspaceDetector(options.projectRoot);
   const readManifest = (directory: string): PackageJson | null => {
-    watchFiles?.add(join(directory, 'package.json'));
+    watchFiles.add(join(directory, 'package.json'));
     return readPackageJsonCached(directory);
   };
   const aliases = new Map<string, Provider>();
-  const installedMappings = mappings.filter((mapping) => {
+  const installedPlans = plans.filter(({ mapping }) => {
     if (mapping.installSpec) return false;
     const path = findPackagePath(mapping.aliasName, options.projectRoot);
     if (!path) return false;
@@ -95,7 +95,8 @@ export function validateSharedPeerContexts(
     });
     return true;
   });
-  if (installedMappings.length === 0) return;
+  if (installedPlans.length === 0) return;
+  const installedMappings = installedPlans.map(({ mapping }) => mapping);
   const aliasPaths = new Set([...aliases.values()].map((provider) => provider.path));
   const originals = new Set(installedMappings.map((mapping) => mapping.originalName));
   const requests: Array<[string, string[]]> = [];
@@ -110,7 +111,7 @@ export function validateSharedPeerContexts(
     (matchDirectory ??= createDirectoryScopeMatcher(installedMappings, options));
 
   const installationPending =
-    options.autoInstall && !options.offline && mappings.some((mapping) => mapping.installSpec);
+    options.autoInstall && !options.offline && plans.some(({ mapping }) => mapping.installSpec);
   const validation: PeerValidation = {
     graph,
     options,
@@ -123,7 +124,7 @@ export function validateSharedPeerContexts(
     getMatcher,
   };
   if (!installationPending) {
-    validateDescendantProviders(validation, installedMappings, inheritedMismatchesByAlias);
+    validateDescendantProviders(validation, installedPlans);
     validateHostConsumers(
       validation,
       installedMappings,
@@ -188,8 +189,7 @@ function validateHostConsumers(
       if (matchesPackageName(node, options.includeRedirects[peer])) continue;
       const requirement = requirements.get(peer);
       if (!requirement || requirement.optional) continue;
-      const providerId = node.resolvedChildren.get(peer);
-      const natural = providerId ? graph.nodes.get(providerId) : undefined;
+      const natural = getInstalledDependency(graph, node, peer);
       const { range, name } = resolveDependencyRequirement(
         peer,
         requirement.range,
@@ -216,25 +216,23 @@ function validateHostConsumers(
 
 function validateDescendantProviders(
   validation: PeerValidation,
-  installedMappings: readonly PlannedAliasMapping[],
-  inheritedMismatchesByAlias: ReadonlyMap<string, readonly string[]> | undefined,
+  installedPlans: readonly PlannedAlias[],
 ): void {
   const { graph, options, diagnostics, detector, aliases, getMatcher } = validation;
   const pathsByPeer = new Map<string, Map<string, 'pruned' | 'inherited'>>();
-  for (const mapping of installedMappings) {
-    const inherited = inheritedMismatchesByAlias?.get(mapping.aliasName) ?? [];
+  for (const { mapping, inheritedMismatches } of installedPlans) {
     const pruned = mapping.excludedImporterPaths ?? [];
-    if (!inherited.length && !pruned.length) continue;
+    if (!inheritedMismatches.length && !pruned.length) continue;
     let paths = pathsByPeer.get(mapping.originalName);
     if (!paths) pathsByPeer.set(mapping.originalName, (paths = new Map()));
     for (const path of pruned) {
       if (!paths.has(path)) paths.set(path, 'pruned');
     }
-    for (const path of inherited) paths.set(path, 'inherited');
+    for (const path of inheritedMismatches) paths.set(path, 'inherited');
   }
   for (const [peer, paths] of pathsByPeer) {
     const singleAlias =
-      installedMappings.filter((mapping) => mapping.originalName === peer).length === 1;
+      installedPlans.filter(({ mapping }) => mapping.originalName === peer).length === 1;
     const explicit = [
       ...(options.includeRedirects[peer] ?? []),
       ...(options.excludeRedirects[peer] ?? []),
@@ -251,8 +249,7 @@ function validateDescendantProviders(
       );
       if (requirements.length === 0) continue;
 
-      const providerId = node.resolvedChildren.get(peer);
-      const natural = providerId ? graph.nodes.get(providerId)?.manifest : undefined;
+      const natural = getInstalledDependency(graph, node, peer)?.manifest;
       const naturalVersion = natural?.version;
       const naturalMatches =
         naturalVersion &&

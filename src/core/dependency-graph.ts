@@ -140,6 +140,15 @@ export function collectWorkspaceEntryNames(
   return [...names];
 }
 
+export function getInstalledDependency(
+  graph: InstalledDependencyGraph,
+  parent: InstalledPackageNode | undefined,
+  name: string,
+): InstalledPackageNode | undefined {
+  const id = parent?.resolvedChildren.get(name);
+  return id ? graph.nodes.get(id) : undefined;
+}
+
 export function getInstalledDependencyRequirements(
   node: InstalledPackageNode,
   name: string,

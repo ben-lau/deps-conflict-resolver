@@ -1,8 +1,13 @@
 import { posix } from 'node:path';
-import type { ResolvedOptions } from '../types';
 import { canonicalPath, readPackageJsonCached, type FileSystemCache } from '../utils/fs';
-import type { PlannedAliasMapping } from './planning-types';
-import { NO_RULE, ScopeMatcher, type Decision, type ImporterInfo } from './scope-matcher';
+import {
+  NO_RULE,
+  ScopeMatcher,
+  type AliasScope,
+  type Decision,
+  type ImporterInfo,
+  type ScopeOptions,
+} from './scope-matcher';
 
 export function normalizePath(path: string): string {
   const normalized = posix.normalize(path.replace(/\\/g, '/'));
@@ -64,8 +69,8 @@ function directoryPaths(directory: string): string[] {
 
 /** Analysis already owns package directories, so it can bypass module-ID probing. */
 export function createDirectoryScopeMatcher(
-  mappings: readonly PlannedAliasMapping[],
-  options: ResolvedOptions,
+  mappings: readonly AliasScope[],
+  options: ScopeOptions,
 ): (packageName: string, directory: string) => Decision {
   const scopes = new ScopeMatcher(mappings, options, (path) =>
     describeScope(path, directoryPaths(path)),

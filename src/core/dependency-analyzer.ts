@@ -4,7 +4,6 @@ import type {
   PackageJson,
   ResolvedOptions,
   AnalysisResult,
-  AliasMapping,
   WorkspaceAliasInfo,
   ResolverDiagnostic,
 } from '../types/index';
@@ -35,7 +34,6 @@ import {
   matchesProvider,
   parseNpmAlias,
   resolveDependencyRequirement,
-  type DependencyRequirement,
 } from '../utils/version-spec';
 import {
   findInvalidPeerOverrideKeys,
@@ -45,8 +43,7 @@ import {
 import { NpmRegistryClient, type RegistryClient } from './registry-client';
 import {
   buildInstalledDependencyGraph,
-  collectWorkspaceEntryNames,
-  getInstalledDependencyRequirements,
+  getInstalledDependency,
   type InstalledDependencyGraph,
   type InstalledPackageNode,
 } from './dependency-graph';
@@ -56,7 +53,6 @@ import {
   planAliasPeerLinks,
   type AliasPeerLinks,
   type ConsumerPeerLookup,
-  type PlannedAlias,
 } from './alias-peer-resolver';
 import { validateSharedPeerContexts } from './shared-peer-contexts';
 import {
@@ -65,10 +61,17 @@ import {
   validateInstalledPeerProviders,
   type RequiredPeerProviderCheck,
 } from './installed-peer-providers';
-import { createDirectoryScopeMatcher } from './scope-paths';
+import {
+  findClosedPeerProvider,
+  getRedirectedPeerRequests,
+  projectAliasScopes,
+  recordScopeRequestNames,
+} from './scope-projection';
 import type {
+  AliasGroup,
   PhysicalPeerConflict,
   PhysicalPeerRequest,
+  PlannedAlias,
   PlannedAliasMapping,
   PlannedAnalysisResult,
 } from './planning-types';
@@ -76,14 +79,6 @@ import type {
 const logger = createLogger('dependency-analyzer');
 const MAX_PEER_PLAN_ATTEMPTS = 64;
 const MAX_PEER_REGISTRY_LOOKUPS = 8;
-
-// Keep the physical graph's request names with the analysis mapping without
-// changing the public name projection or using names to match importers.
-const additionalAliasRequests = new WeakMap<AliasMapping, readonly string[]>();
-
-export function getAdditionalAliasRequests(mapping: AliasMapping): readonly string[] {
-  return additionalAliasRequests.get(mapping) ?? [];
-}
 
 function peerPlanKey(plans: PlannedAlias[]): string {
   return JSON.stringify(plans.map(({ mapping }) => [mapping.aliasName, mapping.resolvedVersion]));
@@ -122,13 +117,6 @@ interface AliasInventory {
   visible: ExistingAliasMatch[];
 }
 
-interface AliasGroup {
-  aliasName: string;
-  version: string;
-  installSpec: string;
-  requests: readonly PhysicalPeerRequest[];
-}
-
 type PeerRedirects = (peerName: string) => readonly PlannedAliasMapping[];
 
 type PeerCompatibility = 'compatible' | 'unresolved' | 'consumer-mismatch';
@@ -143,16 +131,6 @@ interface EntryPeerRequest {
   request: PhysicalPeerRequest;
   ownerPath: string;
 }
-
-interface AliasScopeTarget {
-  packageName: string;
-  aliasVersion: string;
-}
-
-type PruneIncompatibleBranch = (
-  path: string,
-  requirements: readonly DependencyRequirement[],
-) => boolean;
 
 export class DependencyAnalyzer {
   private options: ResolvedOptions;
@@ -175,7 +153,6 @@ export class DependencyAnalyzer {
   private workspaceRootDeclaredLoaded = false;
   /** 当前 analyze 使用的按安装路径区分的依赖图 */
   private dependencyGraph: InstalledDependencyGraph | null = null;
-  private readonly inheritedMismatchesByAlias = new Map<string, readonly string[]>();
   private readonly peerAliasRequests = new Map<string, PlannedPeerRequests>();
   /** 注册表访问适配器（可注入以支持离线分析和确定性测试） */
   private registryClient: RegistryClient;
@@ -362,7 +339,8 @@ export class DependencyAnalyzer {
 
       // 4. 生成别名映射（只为需要安装别名的冲突生成）
       //    会收集完整依赖树用于重定向判断
-      const aliasMappings = await this.generateAliasMappings(peerConflicts);
+      const aliasPlans = await this.generateAliasPlans(peerConflicts);
+      const aliasMappings = aliasPlans.map(({ mapping }) => mapping);
       validateInstalledPeerProviders(
         this.dependencyGraph,
         peerConflicts,
@@ -374,12 +352,11 @@ export class DependencyAnalyzer {
       );
       validateSharedPeerContexts(
         this.dependencyGraph,
-        aliasMappings,
+        aliasPlans,
         this.options,
         this.diagnostics,
         this.watchFiles,
         this.workspaceDetector,
-        this.inheritedMismatchesByAlias,
       );
 
       const conflictsNeedingAlias = peerConflicts.filter((c) => c.needsAlias).length;
@@ -420,7 +397,6 @@ export class DependencyAnalyzer {
       this.workspaceAliasesCache.clear();
       this.workspaceRootDeclaredDeps = {};
       this.declaredDeps = {};
-      this.inheritedMismatchesByAlias.clear();
       this.peerAliasRequests.clear();
       this.dependencyGraph = null;
     }
@@ -554,8 +530,9 @@ export class DependencyAnalyzer {
         if (!isDeclared) {
           const { packagePath: importerPath } = request;
           const requester = request.path.join('>');
-          const importer = this.dependencyGraph!.nodes.get(importerPath);
-          const provider = importer && this.findGraphChildNode(importer, packageName);
+          const graph = this.dependencyGraph!;
+          const importer = graph.nodes.get(importerPath);
+          const provider = getInstalledDependency(graph, importer, packageName);
           const compatible =
             provider?.manifest.name &&
             isValidVersion(provider.version) &&
@@ -687,7 +664,13 @@ export class DependencyAnalyzer {
     for (const request of conflicts) {
       const { requiredRange } = request;
       const ranges = rangesByImporter.get(request.packagePath);
-      const provider = this.getCompatibleInstalledPeerProvider(graph, packageName, request, ranges);
+      const provider = findClosedPeerProvider(
+        graph,
+        this.workspaceDetector,
+        packageName,
+        request,
+        ranges,
+      );
       const previous = providersByRange.get(requiredRange);
       providersByRange.set(
         requiredRange,
@@ -712,60 +695,6 @@ export class DependencyAnalyzer {
     return conflicts.filter(({ requiredRange }) => !closed.has(requiredRange));
   }
 
-  private getCompatibleInstalledPeerProvider(
-    graph: InstalledDependencyGraph,
-    packageName: string,
-    request: PhysicalPeerRequest,
-    ranges: Iterable<string> = [request.requiredRange],
-  ): string | null {
-    const entry = graph.nodes.get(request.packagePath);
-    const provider = entry && this.findGraphChildNode(entry, packageName);
-    if (!provider || provider.manifest.name !== packageName) return null;
-    for (const range of ranges) {
-      if (!satisfies(provider.version, range)) return null;
-    }
-
-    const scope = this.collectGraphRelatedPackageInstances([entry.id], [packageName], {
-      packageName,
-      aliasVersion: provider.version,
-    });
-    if (!scope || scope.inheritedMismatches.length > 0) return null;
-
-    const closed = scope.collected.every(({ path }) => {
-      if (path === entry.id) return true;
-      const node = graph.nodes.get(path)!;
-      const requirements = getInstalledDependencyRequirements(
-        node,
-        packageName,
-        this.workspaceDetector,
-      );
-      if (requirements.length === 0) {
-        // Descendants can import an inherited peer without declaring it.
-        const visible = findPackagePath(packageName, node.packagePath);
-        return visible !== null && canonicalPath(visible) === provider.id;
-      }
-      const required = requirements.filter(
-        ({ optional, range }) => !optional && isValidRange(range),
-      );
-      if (required.length === 0) return true;
-      const local = this.findGraphChildNode(node, packageName);
-      if (
-        !local ||
-        required.some(
-          ({ name, range: requiredRange }) =>
-            local.manifest.name !== name || !satisfies(local.version, requiredRange),
-        )
-      )
-        return false;
-      const sharesPeer = [...node.peerDependenciesByName.values()].some((peers) => {
-        const peer = peers.get(packageName);
-        return peer && !peer.optional;
-      });
-      return !sharesPeer || local.id === provider.id;
-    });
-    return closed ? provider.id : null;
-  }
-
   /**
    * 获取已安装的包版本（从 node_modules 读取实际版本）
    * 返回 null 表示包未安装
@@ -786,9 +715,7 @@ export class DependencyAnalyzer {
   /**
    * 生成别名映射
    */
-  private async generateAliasMappings(
-    conflicts: PhysicalPeerConflict[],
-  ): Promise<PlannedAliasMapping[]> {
+  private async generateAliasPlans(conflicts: PhysicalPeerConflict[]): Promise<PlannedAlias[]> {
     const plans: PlannedAlias[] = [];
     const usedAliasNames = new Set<string>();
     const versionsByPackage = new Map<string, string[]>();
@@ -812,7 +739,7 @@ export class DependencyAnalyzer {
       }
       this.peerAliasRequests.set(packageName, {
         all: requests,
-        redirected: this.getRedirectedPeerRequests(packageName, requests),
+        redirected: getRedirectedPeerRequests(packageName, requests, this.options),
         sharedImporterRanges,
       });
     }
@@ -859,27 +786,10 @@ export class DependencyAnalyzer {
       );
       if (replacement) ({ plans: resolved, links } = replacement);
     }
-    const graph = this.dependencyGraph!;
-    const conflictsByName = new Set(allConflictPackageNames);
-    for (const { mapping, inheritedMismatches } of resolved) {
-      const importers = new Set(mapping.importerPaths);
-      const names = new Set<string>();
-      // A shared child can be reached under multiple names. Its incoming
-      // requests count only when both endpoints participate in this scope.
-      for (const path of importers) {
-        for (const [name, child] of graph.nodes.get(path)?.resolvedChildren ?? []) {
-          if (importers.has(child) && !conflictsByName.has(name)) names.add(name);
-        }
-      }
-      for (const name of mapping.allDependents) names.delete(name);
-      if (names.size) additionalAliasRequests.set(mapping, [...names]);
-      if (inheritedMismatches?.length) {
-        this.inheritedMismatchesByAlias.set(mapping.aliasName, inheritedMismatches);
-      }
-    }
+    recordScopeRequestNames(this.dependencyGraph!, resolved, allConflictPackageNames);
     links.publish();
     this.diagnostics.push(...links.diagnostics);
-    return resolved.map(({ mapping }) => mapping);
+    return resolved;
   }
 
   private aliasRequestsForConflict({
@@ -1147,32 +1057,6 @@ export class DependencyAnalyzer {
     }
   }
 
-  private getRedirectedPeerRequests(
-    packageName: string,
-    requests: PhysicalPeerRequest[],
-  ): PhysicalPeerRequest[] {
-    if (!this.options.excludeRedirects[packageName]?.length) return requests;
-    // All conflicting roots are potential scopes before their versions have
-    // been selected. Only explicit exclusions can rule out a root this early.
-    const matchDirectory = createDirectoryScopeMatcher(
-      [
-        {
-          originalName: packageName,
-          aliasName: packageName,
-          resolvedVersion: '',
-          installSpec: '',
-          usedBy: [],
-          allDependents: [],
-          importerPaths: requests.map(({ packagePath }) => packagePath),
-        },
-      ],
-      this.options,
-    );
-    return requests.filter(
-      ({ packagePath }) => matchDirectory(packageName, packagePath).reason !== 'excluded',
-    );
-  }
-
   /**
    * 为单个冲突创建别名映射
    */
@@ -1424,31 +1308,12 @@ export class DependencyAnalyzer {
     groups: AliasGroup[],
     allConflictPackageNames: string[],
   ): PlannedAlias[] {
-    const buildMapping = (entry: AliasGroup, pruneIncompatibleBranch?: PruneIncompatibleBranch) =>
-      this.buildAliasMapping(
-        packageName,
-        entry.aliasName,
-        entry.version,
-        entry.installSpec,
-        entry.requests,
-        allConflictPackageNames,
-        pruneIncompatibleBranch,
-      );
-
-    // Infer a substitute only from a verified alias's independently compatible scope.
-    const verified = groups.filter(({ installSpec }) => !installSpec);
-    let findScopedProvider: PruneIncompatibleBranch | undefined;
-    const pruneIncompatibleBranch: PruneIncompatibleBranch | undefined =
-      this.dependencyGraph && groups.length > 1 && verified.length > 0
-        ? (path, requirements) => {
-            findScopedProvider ??= this.createScopedProviderLookup(
-              packageName,
-              verified.map((entry) => buildMapping(entry, () => true).mapping),
-            );
-            return findScopedProvider(path, requirements);
-          }
-        : undefined;
-    return groups.map((entry) => buildMapping(entry, pruneIncompatibleBranch));
+    return projectAliasScopes(this.dependencyGraph!, this.workspaceDetector, this.options, {
+      packageName,
+      groups,
+      conflictPackages: allConflictPackageNames,
+      sharedImporterRanges: this.peerAliasRequests.get(packageName)?.sharedImporterRanges,
+    });
   }
 
   /**
@@ -1584,92 +1449,6 @@ export class DependencyAnalyzer {
       version: bestVersion,
       installSpec,
       requests: group,
-    };
-  }
-
-  /**
-   * 构建 AliasMapping 对象
-   */
-  private buildAliasMapping(
-    packageName: string,
-    aliasName: string,
-    version: string,
-    installSpec: string,
-    group: readonly PhysicalPeerRequest[],
-    allConflictPackageNames: string[],
-    pruneIncompatibleBranch?: PruneIncompatibleBranch,
-  ): PlannedAlias {
-    // usedBy 包含声明 peerDependency 的包路径
-    const usedBy = group.map((r) => r.path.join('>'));
-    const workspaceEntryNames = collectWorkspaceEntryNames(this.dependencyGraph!, group);
-
-    const rootIds = group.map(({ packagePath }) => packagePath);
-    const target = {
-      packageName,
-      aliasVersion: version,
-    };
-    const graphResult = this.collectGraphRelatedPackageInstances(
-      rootIds,
-      allConflictPackageNames,
-      target,
-      pruneIncompatibleBranch,
-    );
-    const allDependents = [...new Set(graphResult.collected.map(({ name }) => name))];
-    const importerPaths = [...new Set(graphResult.collected.map(({ path }) => path))];
-    const importerPathSet = new Set(importerPaths);
-    const excludedImporterPaths = [...new Set(graphResult.excludedPaths)].filter(
-      (path) => !importerPathSet.has(path),
-    );
-
-    return {
-      consumers: group,
-      inheritedMismatches: graphResult.inheritedMismatches,
-      mapping: {
-        originalName: packageName,
-        aliasName,
-        installSpec,
-        resolvedVersion: version,
-        usedBy,
-        ...(workspaceEntryNames.length > 0 ? { workspaceEntryNames } : {}),
-        allDependents,
-        importerPaths,
-        ...(excludedImporterPaths.length > 0 ? { excludedImporterPaths } : {}),
-      },
-    };
-  }
-
-  private createScopedProviderLookup(
-    packageName: string,
-    mappings: readonly PlannedAliasMapping[],
-  ): PruneIncompatibleBranch {
-    const scopes = new Map(
-      mappings.map((mapping) => [
-        mapping.aliasName,
-        {
-          version: mapping.resolvedVersion,
-          paths: new Set(mapping.importerPaths),
-        },
-      ]),
-    );
-    const coveredPaths = new Set(mappings.flatMap((mapping) => mapping.importerPaths));
-    let matchDirectory: ReturnType<typeof createDirectoryScopeMatcher> | undefined;
-    return (path, requirements) => {
-      if (!coveredPaths.has(path)) return false;
-      matchDirectory ??= createDirectoryScopeMatcher(mappings, this.options);
-      const { reason, aliases } = matchDirectory(packageName, path);
-      if (reason !== 'redirected' && reason !== 'ambiguous') return false;
-      // A tie still shows which compatible aliases can reach this path.
-      return aliases.some((alias) => {
-        const scope = scopes.get(alias);
-        if (!scope?.paths.has(path)) return false;
-        return requirements.every(
-          (requirement) =>
-            !this.isRequirementIncompatibleWithAlias(requirement, {
-              packageName,
-              aliasVersion: scope.version,
-            }),
-        );
-      });
     };
   }
 
@@ -1934,115 +1713,6 @@ export class DependencyAnalyzer {
       ...Object.keys(this.declaredDeps),
       ...Object.keys(this.workspaceRootDeclaredDeps),
     ]);
-  }
-
-  private findGraphChildNode(
-    parent: InstalledPackageNode,
-    dependencyName: string,
-  ): InstalledPackageNode | null {
-    if (!this.dependencyGraph) return null;
-
-    const childId = parent.resolvedChildren.get(dependencyName);
-    return childId ? (this.dependencyGraph.nodes.get(childId) ?? null) : null;
-  }
-
-  private isRequirementIncompatibleWithAlias(
-    requirement: DependencyRequirement,
-    target: AliasScopeTarget,
-  ): boolean {
-    if (requirement.name !== target.packageName) return true;
-    const { range } = requirement;
-    const aliasCompatible = isValidVersion(target.aliasVersion)
-      ? satisfies(target.aliasVersion, range)
-      : rangesIntersect(target.aliasVersion, range);
-    return !aliasCompatible && isValidRange(range);
-  }
-
-  /**
-   * 收集图中指定根实例的所有后代实例，同时记录被剪枝节点的物理路径，
-   * 以便在嵌套 node_modules 布局下阻止祖先规则向被剪枝目录穿透。
-   */
-  private collectGraphRelatedPackageInstances(
-    rootIds: string[],
-    excludePackages: string[] = [],
-    target?: AliasScopeTarget,
-    pruneIncompatibleBranch?: PruneIncompatibleBranch,
-  ): {
-    collected: Array<{ name: string; path: string }>;
-    excludedPaths: string[];
-    inheritedMismatches: string[];
-  } {
-    const graph = this.dependencyGraph!;
-    const excludeSet = new Set(excludePackages);
-    const rootSet = new Set(rootIds);
-    const visited = new Set<string>();
-    const collected: Array<{ name: string; path: string }> = [];
-    const inheritedMismatches: string[] = [];
-    const stack = [...rootSet];
-    const incompatibleImporters = new Set<string>();
-    if (target) {
-      const sharedImporters = this.peerAliasRequests.get(target.packageName)?.sharedImporterRanges;
-      for (const [path, ranges] of sharedImporters ?? []) {
-        if (ranges.some((range) => isValidRange(range) && !satisfies(target.aliasVersion, range))) {
-          incompatibleImporters.add(path);
-        }
-      }
-    }
-    // A nested importer can inherit an enclosing alias by path even when
-    // there is no graph edge. Preserve its negative scope either way.
-    const excludedPaths = [...incompatibleImporters];
-
-    while (stack.length > 0) {
-      const nodeId = stack.pop();
-      if (!nodeId || visited.has(nodeId) || incompatibleImporters.has(nodeId)) continue;
-      visited.add(nodeId);
-
-      const node = graph.nodes.get(nodeId);
-      if (!node) continue;
-
-      const isExcludedConflictPackage = excludeSet.has(node.name);
-      if (!rootSet.has(node.id) && target) {
-        const requirements = getInstalledDependencyRequirements(
-          node,
-          target.packageName,
-          this.workspaceDetector,
-        );
-        const natural = this.findGraphChildNode(node, target.packageName)?.manifest;
-        const differentTarget =
-          Boolean(natural?.name && natural.name !== target.packageName) ||
-          requirements.some(({ name }) => name !== target.packageName);
-        if (requirements.length > 0 && differentTarget) {
-          excludedPaths.push(node.packagePath);
-          continue;
-        }
-        if (
-          requirements.some((requirement) =>
-            this.isRequirementIncompatibleWithAlias(requirement, target),
-          )
-        ) {
-          const version = natural?.version;
-          const compatibleNative =
-            version &&
-            requirements.every(({ range }) => !isValidRange(range) || satisfies(version, range));
-          if (compatibleNative || pruneIncompatibleBranch?.(node.packagePath, requirements)) {
-            excludedPaths.push(node.packagePath);
-            continue;
-          }
-          // Preserve inheritance when the manifest cannot be satisfied by any
-          // provider in this scope. An unrelated alias must not change it.
-          inheritedMismatches.push(node.packagePath);
-        }
-      }
-
-      if (isExcludedConflictPackage) continue;
-
-      collected.push({ name: node.name, path: node.packagePath });
-      for (const childId of node.resolvedChildren.values()) {
-        if (!visited.has(childId)) stack.push(childId);
-      }
-    }
-
-    return { collected, excludedPaths, inheritedMismatches };
   }
 }
 
