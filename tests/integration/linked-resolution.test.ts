@@ -328,8 +328,8 @@ describe('webpack ignored aliases', () => {
 });
 
 describe.each(['webpack', 'vite'] as const)('%s alias overrides', (tool) => {
-  const remapAlias = (app: string): string => {
-    const other = join(app, 'node_modules/other-vue');
+  const remapAlias = (app: string, slot = 'other-vue'): string => {
+    const other = join(app, 'node_modules', slot);
     json(other, { name: 'vue', version: '2.7.16' });
     const entry = join(other, 'index.cjs');
     writeFileSync(entry, 'exports.version = "other instance";');
@@ -350,6 +350,19 @@ describe.each(['webpack', 'vite'] as const)('%s alias overrides', (tool) => {
     await expect(compilation).rejects.toThrow(wrongEntry);
     expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not treat a literal backslash in a POSIX package directory as a separator',
+    async () => {
+      const app = fixture(true, '');
+      const wrongEntry = remapAlias(app, 'vue2\\other');
+
+      await expect(bundle(app, tool, {}, { vue2: wrongEntry })).rejects.toThrow(
+        /PEER_PROVIDER_MISMATCH.*"vue".*vue@2\.7\.16/s,
+      );
+      expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+    },
+  );
 
   it.each([
     ['permissive build', { strict: false }, 'other instance'],

@@ -1,10 +1,11 @@
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
 import {
   canonicalPath,
   findPackagePath,
   getCachedRealPath,
   iterateParentDirs,
+  relativeWithinDirectory,
   type PackageLookupTrace,
 } from '../utils/fs';
 import { requestPackageName } from '../utils/module-request';
@@ -137,7 +138,7 @@ export function createAliasProviderVerifier(
   const byAlias = new Map(
     providers.map(([alias, path, manifest]) => [
       alias,
-      { path, directory: normalizePath(path), identity: describeIdentity(manifest) },
+      { path, identity: describeIdentity(manifest) },
     ]),
   );
 
@@ -152,7 +153,14 @@ export function createAliasProviderVerifier(
     return (resolvedPath) => {
       const physicalPath =
         resolvedPath && isAbsolute(resolvedPath) ? moduleRealPath(resolvedPath) : undefined;
-      if (physicalPath && isWithinPackage(normalizePath(physicalPath), expected.directory)) return;
+      if (physicalPath) {
+        const relativePath = relativeWithinDirectory(expected.path, physicalPath);
+        if (
+          relativePath !== undefined &&
+          !`${sep}${relativePath}`.includes(`${sep}node_modules${sep}`)
+        )
+          return;
+      }
 
       const { manifest, path } = readResolvedProvider(physicalPath, resolvedPath, readManifest);
       const location = physicalPath ?? resolvedPath ?? '(unresolved)';

@@ -17,7 +17,7 @@ import {
 import { escapeRegex } from '../../utils/regex';
 
 // Bump when the optimizer's redirect policy changes.
-const OPTIMIZER_CACHE_VERSION = 4;
+const OPTIMIZER_CACHE_VERSION = 5;
 const bareRequestFilter = /^[^./]/;
 
 /** Use an optimized artifact's source as evidence only when Vite can identify it. */
