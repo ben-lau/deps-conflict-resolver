@@ -5,6 +5,7 @@ export interface ResolverDiagnostic {
     | 'DEPENDENCY_NOT_FOUND'
     | 'PEER_NOT_DECLARED'
     | 'PEER_NOT_INSTALLED'
+    | 'PEER_PROVIDER_MISSING'
     | 'PEER_PROVIDER_MISMATCH'
     | 'REGISTRY_ERROR'
     | 'NO_MATCHING_VERSION'

@@ -10,6 +10,13 @@ export function isVirtualModuleRequest(request: string): boolean {
   return request.startsWith('\0');
 }
 
+export function requestPackageName(request: string): string {
+  if (isPathLikeRequest(request) || isVirtualModuleRequest(request)) return '';
+  const base = request.split(/[?#]/, 1)[0] ?? '';
+  const parts = base.split('/');
+  return base.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? '');
+}
+
 /**
  * 是否为“路径型”请求（相对/绝对/Windows 盘符/UNC），而非 bare module import。
  */

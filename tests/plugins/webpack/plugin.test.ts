@@ -17,6 +17,9 @@ const mockResolverInstance = {
 
 vi.mock('../../../src/core/resolver', () => ({
   getResolverBuild: () => ({
+    deferPeerProviderChecks: vi.fn(),
+    peerProviderRequests: () => [],
+    peerProviderCheck: () => undefined,
     redirect(request: string, importer?: string) {
       const target = mockResolverInstance.resolveModule(request, importer);
       return target ? { target, source: 'alias' } : null;

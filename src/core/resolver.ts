@@ -43,6 +43,12 @@ import {
 } from './project-preparation';
 import { resolve as resolvePath } from 'node:path';
 import { PreparationMetrics, type PreparationTimings } from '../utils/preparation-metrics';
+import { requestPackageName } from '../utils/module-request';
+import {
+  createPeerProviderVerifier,
+  type RequiredPeerProviderCheck,
+  type VerifyPeerProvider,
+} from './installed-peer-providers';
 import {
   preparePlanDirectory,
   preparedPlanLocation,
@@ -84,6 +90,7 @@ interface PlanCapture {
 interface ResolutionDraft {
   analysis: AnalysisResult | null;
   packageLookups?: PackageLookups;
+  peerProviderChecks?: readonly RequiredPeerProviderCheck[];
   matcher: AliasManager | null;
   activeMappings: AliasMapping[];
   installation: InstallReport | null;
@@ -95,6 +102,7 @@ interface PublishedGeneration {
   readonly revision: number;
   readonly signature: string;
   readonly providers: ReadonlyMap<string, string>;
+  readonly peerVerifier?: ReturnType<typeof createPeerProviderVerifier>;
   readonly error: ResolutionError | null;
   readonly invalidated: boolean;
 }
@@ -116,6 +124,9 @@ export interface ModuleRedirect {
 
 interface ResolverBuild {
   redirect(request: string, importer?: string): ModuleRedirect | null;
+  deferPeerProviderChecks(): void;
+  peerProviderRequests(): readonly string[];
+  peerProviderCheck(request: string, importer?: string): VerifyPeerProvider | undefined;
   guardGeneration(): () => void;
   initializeAndSavePreparedPlan(): Promise<PlanWriteResult | undefined>;
   savePreparedPlan(): Promise<PlanWriteResult | undefined>;
@@ -201,6 +212,7 @@ export class DepsConflictResolver {
   private initialReplanNeeded = false;
   private readonly watch = new DependencyWatch();
   private tracksPackageLookups = false;
+  private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
   private readonly observer: PreparationObserver = {
     refresh: () => this.withPreparationCache(() => this.refreshSnapshot()),
@@ -208,6 +220,12 @@ export class DepsConflictResolver {
 
   readonly [buildAccess]: ResolverBuild = {
     redirect: (request, importer) => this.redirect(request, importer),
+    deferPeerProviderChecks: () => {
+      this.defersPeerProviderChecks = this.userOptions.strict === true;
+    },
+    peerProviderRequests: () => this.published?.peerVerifier?.requests ?? [],
+    peerProviderCheck: (request, importer) =>
+      this.published?.peerVerifier?.forRequest(requestPackageName(request), importer),
     guardGeneration: () => this.guardGeneration(),
     initializeAndSavePreparedPlan: () => this.initializeAndSavePreparedPlan(),
     savePreparedPlan: () => this.savePreparedPlan(),
@@ -617,6 +635,7 @@ export class DepsConflictResolver {
           this.watch.snapshot = {
             result: this.draft.analysis!,
             packageLookups: this.draft.packageLookups,
+            peerProviderChecks: this.draft.peerProviderChecks,
             revision: this.published!.revision,
             key: watch.key,
             inputs: watch.inputs,
@@ -853,9 +872,16 @@ export class DepsConflictResolver {
       preparedAliases,
       registryClient ?? new NpmRegistryClient(this.metrics, this.options),
     );
+    const checks: RequiredPeerProviderCheck[] = [];
     const analyze = () =>
       this.metrics.measureAsync('analysis', () =>
-        analyzer.analyze({ clearCache, metrics: this.metrics }),
+        analyzer.analyze({
+          clearCache,
+          metrics: this.metrics,
+          deferRequiredPeerCheck: this.defersPeerProviderChecks
+            ? (check) => checks.push(check)
+            : undefined,
+        }),
       );
     const packageLookups: PackageLookups | undefined = this.tracksPackageLookups
       ? { paths: new Map(), missing: new Map() }
@@ -863,12 +889,13 @@ export class DepsConflictResolver {
     const result = await (packageLookups
       ? withFileSystemCache(this.fileSystemCache, analyze, packageLookups)
       : analyze());
-    return { result, packageLookups };
+    return { result, packageLookups, peerProviderChecks: checks.length ? checks : undefined };
   }
 
-  private setAnalysis({ result, packageLookups }: AnalyzedProject): void {
+  private setAnalysis({ result, packageLookups, peerProviderChecks }: AnalyzedProject): void {
     this.draft.analysis = result;
     this.draft.packageLookups = packageLookups;
+    this.draft.peerProviderChecks = peerProviderChecks;
   }
 
   private publishWithoutInstallation(): void {
@@ -1006,7 +1033,7 @@ export class DepsConflictResolver {
     let invalidated = false;
     try {
       try {
-        const { result: analysis, packageLookups } = await this.analyzeCurrent({
+        const analysis = await this.analyzeCurrent({
           offline: true,
           preparedAliases: current.rules.activeMappings,
           clearCache: false,
@@ -1014,7 +1041,7 @@ export class DepsConflictResolver {
         if (generation !== this.snapshotGeneration) return;
         this.initialReplanNeeded = false;
         if (!this.options.offline) {
-          for (const diagnostic of analysis.diagnostics ?? []) {
+          for (const diagnostic of analysis.result.diagnostics ?? []) {
             if (diagnostic.code !== 'OFFLINE_ALIAS_MISSING') continue;
             this.initialReplanNeeded = !this.initialized && this.options.autoInstall;
             diagnostic.code = 'PROJECT_STATE_CHANGED';
@@ -1026,12 +1053,11 @@ export class DepsConflictResolver {
         }
         this.draft = {
           ...emptyDraft(),
-          analysis,
-          packageLookups,
           installation: this.draft.installation,
         };
+        this.setAnalysis(analysis);
         this.setActiveAliasMappings(
-          analysis.aliasMappings.filter((mapping) => !mapping.installSpec),
+          analysis.result.aliasMappings.filter((mapping) => !mapping.installSpec),
         );
         const changed = current.signature !== this.describeSnapshot();
         if (this.initialized && changed) {
@@ -1080,7 +1106,7 @@ export class DepsConflictResolver {
       ])
       .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
     return createHash('sha256')
-      .update(JSON.stringify([mappings, providers]))
+      .update(JSON.stringify([mappings, providers, this.draft.peerProviderChecks]))
       .digest('hex');
   }
 
@@ -1114,11 +1140,20 @@ export class DepsConflictResolver {
     const errors = this.generationDiagnostics().filter(
       (diagnostic) => diagnostic.severity === 'error',
     );
+    const { matcher, peerProviderChecks } = this.draft;
     this.published = {
       rules: { ...this.draft, installDiagnostics: [...this.draft.installDiagnostics] },
       revision: this.preparation!.revision,
       signature: this.describeSnapshot(providers),
       providers: versions,
+      peerVerifier:
+        matcher && peerProviderChecks
+          ? createPeerProviderVerifier(
+              peerProviderChecks,
+              (path) => matcher.modulePaths(path),
+              (directory) => readPackageJsonCached(directory, this.fileSystemCache),
+            )
+          : undefined,
       error: errors.length ? new ResolutionError(structuredClone(errors)) : null,
       invalidated,
     };
@@ -1199,6 +1234,7 @@ export class DepsConflictResolver {
       if (
         diagnostic.severity === 'warning' &&
         (diagnostic.code === 'SHARED_PEER_CONTEXT' ||
+          diagnostic.code === 'PEER_PROVIDER_MISMATCH' ||
           diagnostic.code === 'ALIAS_PEER_UNSATISFIED' ||
           diagnostic.code === 'TRANSITIVE_PEER_CONFLICT')
       ) {

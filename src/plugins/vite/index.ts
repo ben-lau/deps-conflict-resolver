@@ -442,6 +442,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       );
       resolver = active;
       const build = getResolverBuild(active);
+      build.deferPeerProviderChecks();
       const watchBuild =
         config.command === 'build' &&
         (Boolean(config.build?.watch) ||
@@ -485,7 +486,8 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       // continue to verify the snapshot even for unrelated imports.
       filterRequests = !hasResolveHook && (!resolverOptions.strict || config.command === 'build');
       const aliasPathMappings = active.getAliasPathMappings();
-      if (filterRequests) requestFilter = aliasRequestFilter(aliasPathMappings);
+      if (filterRequests)
+        requestFilter = aliasRequestFilter(aliasPathMappings, build.peerProviderRequests());
       configured = config;
       // Worker builds inherit optimizer/SSR objects from the main config.
       // Only their module resolver is ours; keep those shared objects intact.
@@ -664,7 +666,11 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           fingerprint,
           rulesChanged: !!changedPath || hasResolveHook || previous?.published !== fingerprint,
         });
-        if (filterRequests) requestFilter = aliasRequestFilter(active.getAliasPathMappings());
+        if (filterRequests)
+          requestFilter = aliasRequestFilter(
+            active.getAliasPathMappings(),
+            build.peerProviderRequests(),
+          );
         if (resolverOptions.strict) verifyBuild.set(environment, build.guardGeneration());
       } finally {
         const { analysis, watchFiles } = build.snapshot();
@@ -752,10 +758,12 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           isVirtualModuleRequest(source)
         )
           return null;
-        const redirect = getResolverBuild(resolver).redirect(source, importer);
+        const build = getResolverBuild(resolver);
+        const redirect = build.redirect(source, importer);
+        const verify = build.peerProviderCheck(source, importer);
         const resolved = redirect?.target;
-        if (!resolved) return null;
-        if (options.debug && (configured?.logLevel ?? 'info') === 'info') {
+        if (!resolved && !verify) return null;
+        if (resolved && options.debug && (configured?.logLevel ?? 'info') === 'info') {
           configured?.logger.info(
             `[${PLUGIN_NAME}] [DEBUG] Redirecting ${source} -> ${resolved} (from ${importer ?? 'entry'})`,
           );
@@ -764,14 +772,15 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         // Active aliases were verified from the host. A linked importer may
         // live outside that host's node_modules resolution ancestry.
         const origin =
-          redirect.source === 'alias'
+          redirect?.source === 'alias'
             ? join(resolver.getOptions().projectRoot, 'package.json')
             : importer;
-        return this.resolve(resolved, origin, {
+        return this.resolve(resolved ?? source, origin, {
           ...resolveOptions,
           skipSelf: true,
         }).then((result) => {
-          if (!result) throw new Error('Cannot resolve active alias: ' + resolved);
+          verify?.(result?.id, Boolean(result?.external));
+          if (!result && resolved) throw new Error('Cannot resolve active alias: ' + resolved);
           return result;
         });
       },
