@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.5.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.1...v1.5.2) (2027-01-20)
+
+
+### Bug Fixes
+
+* **core:** allow owning workspace packages to satisfy host-undeclared peers ([b2f94fa](https://github.com/ben-lau/deps-conflict-resolver/commit/b2f94fafd1c02d6b46a46b176dde1251a173fe64))
+* **core:** catch configured importer ambiguity during initialization ([da9d3a8](https://github.com/ben-lau/deps-conflict-resolver/commit/da9d3a8d18cdfe74346e856bb2fe6c147d4beb3c))
+* **core:** harden shared-peer protocol resolution and nested pruning boundaries ([ec4b1f7](https://github.com/ben-lau/deps-conflict-resolver/commit/ec4b1f7052218b7ec4d0a154dc1b7602f2a7c117))
+* **core:** keep descendant redirects without a compatible provider ([5eaea03](https://github.com/ben-lau/deps-conflict-resolver/commit/5eaea03817644792b29489ceda5fcd520130c06a))
+* **core:** normalize installed peer requests across alias names ([18e36e2](https://github.com/ben-lau/deps-conflict-resolver/commit/18e36e2143ffc943fe1b47373a6666b42a2bc82f))
+* **core:** prune incompatible aliases from descendant ties ([2c99f24](https://github.com/ben-lau/deps-conflict-resolver/commit/2c99f2411ca2e1314d7ceb24057b301c6a39535c))
+* **core:** validate peer contexts against active alias rules ([c69ddf7](https://github.com/ben-lau/deps-conflict-resolver/commit/c69ddf7e24e4785c00bb9000532795d6fb45749e))
+* **core:** verify workspace peer identity and avoid redundant snapshot realpaths ([88a99e3](https://github.com/ben-lau/deps-conflict-resolver/commit/88a99e34e955f0029b70ba784b6e0e18e9685b41))
+* **vite:** preserve all reachable workspace routes in SSR builds ([9d2a266](https://github.com/ben-lau/deps-conflict-resolver/commit/9d2a26645b6a470bf26ecd460ebad62a3d5ae668))
+
+
+### Performance
+
+* **core:** retain canonical path cache across init and precompile peerOverrides ([9da90b3](https://github.com/ben-lau/deps-conflict-resolver/commit/9da90b3a550efc5900f8def4897820bce0affa36))
+
 ## [1.5.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.0...v1.5.1) (2027-01-10)
 
 
