@@ -38,6 +38,13 @@ function isInsideWorkspace(root: string, directory: string): boolean {
   return !isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep);
 }
 
+function isWorkspaceSource(root: string, directory: string): boolean {
+  return (
+    isInsideWorkspace(root, directory) &&
+    !relative(root, directory).split(sep).includes('node_modules')
+  );
+}
+
 /**
  * 从依赖对象中提取指定包的别名
  */
@@ -78,30 +85,27 @@ function extractAliasesFromDeps(
  * 负责检测 monorepo 结构、解析 catalog 协议、查找 workspace 级别别名
  */
 export class WorkspaceDetector {
-  private projectRoot: string;
-  private detectionResult: WorkspaceDetectionResult | null = null;
+  private readonly workspaceByDirectory = new Map<string, WorkspaceDetectionResult>();
+  private readonly injectedSourcesByRoot = new Map<string, Map<string, string | null>>();
 
-  constructor(projectRoot: string) {
-    this.projectRoot = projectRoot;
-  }
+  constructor(
+    private readonly projectRoot: string,
+    private readonly watchFiles?: Set<string>,
+  ) {}
 
   /**
    * 获取 workspace 检测结果
    */
   detect(): WorkspaceDetectionResult {
-    if (this.detectionResult) {
-      return this.detectionResult;
-    }
-
-    this.detectionResult = this.detectWorkspace();
-    return this.detectionResult;
+    return this.detectWorkspace(this.projectRoot);
   }
 
   /**
    * 重置缓存
    */
   reset(): void {
-    this.detectionResult = null;
+    this.workspaceByDirectory.clear();
+    this.injectedSourcesByRoot.clear();
   }
 
   /**
@@ -212,33 +216,81 @@ export class WorkspaceDetector {
 
     const installed = findPackagePath(packageName, importer);
     if (!installed) return null;
-    const source = canonicalPath(installed);
-    if (relativePath && source !== canonicalPath(resolve(importer, spec))) return null;
-
-    // A same-named registry package visible via hoisting is not evidence of
-    // the version used by a workspace shorthand.
     const owner = canonicalPath(importer);
-    const hostRoot = this.getWorkspaceRoot();
-    const root =
-      hostRoot && isInsideWorkspace(canonicalPath(hostRoot), owner)
-        ? hostRoot
-        : importer === this.projectRoot
-          ? null
-          : new WorkspaceDetector(owner).getWorkspaceRoot();
-    if (!root) return null;
-    const physicalRoot = canonicalPath(root);
-    if (
-      !isInsideWorkspace(physicalRoot, source) ||
-      relative(physicalRoot, source).split(sep).includes('node_modules')
-    ) {
-      return null;
+    const workspace = this.detectWorkspace(owner);
+    const provider = canonicalPath(installed);
+    const source = this.findWorkspaceSource(provider, workspace);
+    if (!source) return null;
+    if (relativePath) {
+      const declaringSource = this.findWorkspaceSource(owner, workspace);
+      if (!declaringSource || source !== canonicalPath(resolve(declaringSource, spec))) return null;
     }
-    const manifest = readPackageJsonCached(source);
+    const manifest = readPackageJsonCached(provider);
     if (manifest?.name !== packageName || !manifest.version || !isValidVersion(manifest.version)) {
       return null;
     }
     const prefix = spec === '^' || spec === '~' ? spec : '';
     return prefix + manifest.version;
+  }
+
+  private findWorkspaceSource(
+    directory: string,
+    workspace: WorkspaceDetectionResult,
+  ): string | null {
+    const root = workspace.workspaceRoot;
+    if (!root || !isInsideWorkspace(root, directory)) return null;
+    if (isWorkspaceSource(root, directory)) {
+      return this.detectWorkspace(directory).workspaceRoot === root ? directory : null;
+    }
+    if (workspace.workspaceType !== 'pnpm') return null;
+
+    // A pnpm injection is a real directory inside node_modules. Verify its
+    // installed slot against pnpm's source record and the source manifest.
+    const source = this.injectedSources(root).get(directory);
+    if (!source || this.detectWorkspace(source).workspaceRoot !== root) return null;
+    this.watchFiles?.add(join(source, 'package.json'));
+    const local = readPackageJsonCached(source);
+    const installed = readPackageJsonCached(directory);
+    return local?.name &&
+      local.version &&
+      local.name === installed?.name &&
+      local.version === installed.version
+      ? source
+      : null;
+  }
+
+  private injectedSources(root: string): ReadonlyMap<string, string | null> {
+    const cached = this.injectedSourcesByRoot.get(root);
+    if (cached) return cached;
+
+    const sources = new Map<string, string | null>();
+    this.injectedSourcesByRoot.set(root, sources);
+    const file = join(root, 'node_modules', '.modules.yaml');
+    this.watchFiles?.add(file);
+    let metadata: { injectedDeps?: Record<string, unknown> } | null;
+    try {
+      metadata = parseYaml(observedReadText(file)) as typeof metadata;
+    } catch {
+      return sources;
+    }
+    for (const [local, slots] of Object.entries(metadata?.injectedDeps ?? {})) {
+      if (!Array.isArray(slots)) continue;
+      const directory = resolve(root, local);
+      if (!isWorkspaceSource(root, directory)) continue;
+      const source = canonicalPath(directory);
+      if (!isWorkspaceSource(root, source)) continue;
+      for (const slot of slots) {
+        if (typeof slot !== 'string') continue;
+        const path = resolve(root, slot);
+        if (!isInsideWorkspace(root, path)) continue;
+        const physicalSlot = canonicalPath(path);
+        if (!isInsideWorkspace(root, physicalSlot) || isWorkspaceSource(root, physicalSlot))
+          continue;
+        const previous = sources.get(physicalSlot);
+        sources.set(physicalSlot, previous === undefined || previous === source ? source : null);
+      }
+    }
+    return sources;
   }
 
   /**
@@ -319,21 +371,26 @@ export class WorkspaceDetector {
   /**
    * 检测 workspace
    */
-  private detectWorkspace(): WorkspaceDetectionResult {
-    for (const dir of iterateParentDirs(this.projectRoot)) {
-      // 尝试检测各种 workspace 类型
-      const result = this.tryDetectWorkspaceAt(dir);
-      if (result) {
-        return result;
+  private detectWorkspace(directory: string): WorkspaceDetectionResult {
+    const visited: string[] = [];
+    let result: WorkspaceDetectionResult | null = null;
+    for (const dir of iterateParentDirs(directory)) {
+      const cached = this.workspaceByDirectory.get(dir);
+      if (cached) {
+        result = cached;
+        break;
       }
+      visited.push(dir);
+      result = this.tryDetectWorkspaceAt(dir);
+      if (result) break;
     }
-
-    // 不在 monorepo 中
-    return {
+    result ??= {
       isMonorepo: false,
       workspaceRoot: null,
       workspaceType: 'none',
     };
+    for (const dir of visited) this.workspaceByDirectory.set(dir, result);
+    return result;
   }
 
   /**
@@ -343,6 +400,7 @@ export class WorkspaceDetector {
     // 1. 检查 pnpm-workspace.yaml（pnpm monorepo）
     const pnpmWorkspacePath = join(dir, 'pnpm-workspace.yaml');
     if (fileExists(pnpmWorkspacePath)) {
+      this.watchFiles?.add(pnpmWorkspacePath);
       const config = this.parsePnpmWorkspaceYaml(pnpmWorkspacePath);
       logger.debug(`Detected pnpm workspace at: ${dir}`);
 
@@ -404,6 +462,9 @@ export class WorkspaceDetector {
 /**
  * 创建 Workspace 检测器实例
  */
-export function createWorkspaceDetector(projectRoot: string): WorkspaceDetector {
-  return new WorkspaceDetector(projectRoot);
+export function createWorkspaceDetector(
+  projectRoot: string,
+  watchFiles?: Set<string>,
+): WorkspaceDetector {
+  return new WorkspaceDetector(projectRoot, watchFiles);
 }
