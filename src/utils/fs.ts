@@ -234,6 +234,7 @@ export function findPackagePath(
   // Directory-wide negative answers are valid for one preparation pass.
   const probes = (currentDependencyInputs() ?? scope) ? caches : undefined;
   const sharesLookupOrder =
+    probes !== undefined &&
     !process.versions.pnp &&
     packageName &&
     !packageName.includes(':') &&
