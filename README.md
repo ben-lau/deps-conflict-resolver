@@ -221,7 +221,7 @@ pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --
 
 `doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告阶段耗时及分析过程中的文件探针次数。分析、依赖图和 Registry 阶段可能重叠。Vite 的 `debug: true` 也会输出实际执行的预构建耗时与缓存键。
 
-`doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
+`doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
 
 在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 及对应主机和路径下的 `_authToken`，支持环境变量插值。
 
