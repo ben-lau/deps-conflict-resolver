@@ -837,6 +837,116 @@ describe('diagnostics and deterministic offline operation', () => {
     await expect(createResolver({ ...options, strict: true })).rejects.toThrow(ResolutionError);
   });
 
+  it.each([false, true])(
+    'selects one online candidate for a shared importer with partial installed aliases: %s',
+    async (withAliases) => {
+      const root = project({
+        dependencies: {
+          a: '1.0.0',
+          b: '1.0.0',
+          separate: '1.0.0',
+          runtime: '4.0.0',
+          ...(withAliases && { runtime15: 'npm:runtime@1.5.0', runtime35: 'npm:runtime@3.5.0' }),
+        },
+      });
+      const importer = pkg(root, 'shared-entry', {});
+      pkg(root, 'runtime', { version: '4.0.0' });
+      pkg(root, 'separate', { peerDependencies: { runtime: '1.5.0' } });
+      for (const name of ['a', 'b'])
+        symlinkSync(importer, join(root, 'node_modules', name), 'junction');
+      if (withAliases) {
+        pkg(root, 'runtime15', { name: 'runtime', version: '1.5.0' });
+        pkg(root, 'runtime35', { name: 'runtime', version: '3.5.0' });
+      }
+      const fetch = mockRegistry(
+        { name: 'runtime', version: '1.5.0' },
+        { name: 'runtime', version: '2.5.0' },
+        { name: 'runtime', version: '3.5.0' },
+      );
+      for (const entries of [
+        ['a', 'b', 'separate'],
+        ['separate', 'b', 'a'],
+      ]) {
+        const resolver = await createResolver({
+          ...baseOptions(root, entries),
+          peerOverrides: { a: { runtime: '>=1 <3' }, b: { runtime: '>=2 <4' } },
+        });
+        const mappings = resolver.getAnalysisResult()!.aliasMappings;
+        expect(mappings.filter(({ importerPaths }) => importerPaths?.includes(importer))).toEqual([
+          expect.objectContaining({
+            resolvedVersion: '2.5.0',
+            usedBy: expect.arrayContaining(['a', 'b']),
+          }),
+        ]);
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('includes host-compatible ranges when choosing a shared importer alias', async () => {
+    const root = project({ dependencies: { a: '1.0.0', b: '1.0.0', runtime: '4.0.0' } });
+    const importer = pkg(root, 'shared-entry', {});
+    pkg(root, 'runtime', { version: '4.0.0' });
+    // The closer provider satisfies a alone. Its existence cannot close the
+    // peer context for b, even though b has a compatible host version.
+    pkg(importer, 'runtime', { version: '1.5.0' });
+    for (const name of ['a', 'b'])
+      symlinkSync(importer, join(root, 'node_modules', name), 'junction');
+    mockRegistry(
+      { name: 'runtime', version: '1.5.0' },
+      { name: 'runtime', version: '2.5.0' },
+      { name: 'runtime', version: '2.9.0' },
+    );
+    const resolver = await createResolver({
+      ...baseOptions(root, ['a', 'b']),
+      peerOverrides: { a: { runtime: '>=1 <3' }, b: { runtime: '2.5.0 || ^4' } },
+    });
+    expect(resolver.getAnalysisResult()!.aliasMappings).toEqual([
+      expect.objectContaining({ resolvedVersion: '2.5.0', usedBy: ['a', 'b'] }),
+    ]);
+  });
+
+  it('reports the joint alias requirement offline and activates a compatible installed alias', async () => {
+    const root = project({
+      dependencies: {
+        a: '1.0.0',
+        b: '1.0.0',
+        runtime: '4.0.0',
+        runtime15: 'npm:runtime@1.5.0',
+        runtime25: 'npm:runtime@2.5.0',
+        runtime35: 'npm:runtime@3.5.0',
+      },
+    });
+    const importer = pkg(root, 'shared-entry', {});
+    pkg(root, 'runtime', { version: '4.0.0' });
+    pkg(root, 'runtime15', { name: 'runtime', version: '1.5.0' });
+    pkg(root, 'runtime35', { name: 'runtime', version: '3.5.0' });
+    for (const name of ['a', 'b'])
+      symlinkSync(importer, join(root, 'node_modules', name), 'junction');
+    const options = {
+      ...baseOptions(root, ['a', 'b']),
+      offline: true,
+      peerOverrides: { a: { runtime: '>=1 <3' }, b: { runtime: '>=2 <4' } },
+    };
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const missing = await createResolver(options);
+    expect(missing.getDiagnostics()).toEqual([
+      expect.objectContaining({
+        code: 'OFFLINE_ALIAS_MISSING',
+        requestedBy: ['a', 'b'],
+        message: expect.stringContaining('>=1 <3 and >=2 <4'),
+      }),
+    ]);
+    expect(missing.getAliasPathMappings()).toEqual([]);
+    await expect(createResolver({ ...options, strict: true })).rejects.toThrow(ResolutionError);
+
+    pkg(root, 'runtime25', { name: 'runtime', version: '2.5.0' });
+    const prepared = await createResolver({ ...options, strict: true });
+    expect(prepared.resolveModule('runtime', join(importer, 'index.js'))).toBe('runtime25');
+    expect(prepared.getDiagnostics()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     { range: '~2.6.0', sharesProvider: false },
     { range: '^2.6.0', sharesProvider: true },
@@ -874,13 +984,12 @@ describe('diagnostics and deterministic offline operation', () => {
         expect(diagnostics).toEqual([
           expect.objectContaining({
             code: 'AMBIGUOUS_IMPORTER',
-            aliases: ['runtime26', 'runtime27'],
             importerPaths: [physical],
+            message: expect.stringContaining('~2.6.0 and ~2.7.0'),
           }),
         ]);
-        expect(resolver.explainResolution('runtime', join(physical, 'index.js')).reason).toBe(
-          'ambiguous',
-        );
+        expect(resolver.resolveModule('runtime', join(physical, 'index.js'))).toBeNull();
+        expect(resolver.getAliasPathMappings()).toEqual([]);
         expect(resolver.getDiagnostics()).toEqual(diagnostics);
         await expect(createResolver({ ...options, strict: true })).rejects.toThrow(ResolutionError);
       }
