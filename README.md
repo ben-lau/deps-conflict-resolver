@@ -38,6 +38,8 @@ pnpm add deps-conflict-resolver -D
 
 ## 使用方法
 
+将 `dependencies` 设为需要隔离的入口包。已有兼容 alias 时，可以用下面的离线严格配置直接构建。首次缺少 alias 或需要更换版本时，在宿主目录运行 `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict`，把包名替换为你的入口包并提交生成的清单和锁文件。
+
 ### Vite
 
 ```typescript
@@ -48,13 +50,9 @@ import { depsConflictResolverVitePlugin } from 'deps-conflict-resolver/vite';
 export default defineConfig({
   plugins: [
     depsConflictResolverVitePlugin({
-      // 需要分析的依赖包
       dependencies: ['legacy-vue2-library'],
-
-      // 可选配置
-      autoInstall: true, // 自动安装缺失的别名依赖
-      packageManager: 'npm', // npm | yarn | pnpm
-      debug: false, // 开启调试日志
+      offline: true,
+      strict: true,
     }),
   ],
 });
@@ -86,8 +84,8 @@ module.exports = {
   plugins: [
     new DepsConflictResolverWebpackPlugin({
       dependencies: ['legacy-vue2-library'],
-      autoInstall: true,
-      packageManager: 'npm',
+      offline: true,
+      strict: true,
     }),
   ],
 };
@@ -101,7 +99,8 @@ import { createResolver } from 'deps-conflict-resolver';
 const resolver = await createResolver({
   dependencies: ['legacy-vue2-library'],
   projectRoot: process.cwd(),
-  autoInstall: true,
+  offline: true,
+  strict: true,
 });
 
 // 获取分析结果
@@ -158,25 +157,20 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 ## 诊断、准备与离线构建
 
-可以直接给 CLI 传包名。需要与构建插件共享 `peerOverrides`、别名前缀或重定向范围时，把选项提取到项目自己的模块中。以下示例使用 `tools/legacy-deps.cjs`。
+可以直接给 CLI 传包名。需要与构建插件共享 `peerOverrides`、别名前缀或重定向范围时，把选项提取到项目自己的模块中。以下示例使用 `tools/legacy-deps.cjs`，按实际需要添加高级选项。
 
 ```js
 // tools/legacy-deps.cjs
 module.exports = {
   dependencies: ['legacy-lib'],
-  peerOverrides: { 'legacy-lib': { vue: '^2' } },
 };
 ```
 
 CLI 通过 `--config` 显式加载该对象，支持 JSON、ESM 的 `export default` 和 CommonJS 的 `module.exports`。模块中值为 `undefined` 的选项按省略处理，包名和命令行参数优先于文件中的对应选项。`--config`、`--root` 和选项中的相对 `projectRoot` 都以启动 CLI 的工作目录为基准。要以模块位置为基准，可在模块中用 `require('node:path').resolve(__dirname, '..')` 生成绝对路径。
 
-```bash
-pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --json
-pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict
-pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict --json
-```
+`doctor` 用于排查。运行 `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` 检查本地安装树。加上 `--json` 会输出版本为 1 的报告，包含候选 alias、有效 alias、诊断和安装结果。省略命令行和选项文件中的入口包名时，`doctor` 扫描工程的 `dependencies` 和已安装的 `optionalDependencies`，跳过 npm alias 声明。
 
-`doctor` 只分析依赖。命令行和选项文件都省略入口包名时，扫描工程的 `dependencies` 和已安装的 `optionalDependencies`，跳过 npm alias 声明。`prepare` 需要通过其中一处指定入口包，在在线模式下由包管理器更新清单和锁文件。`prepare --strict` 遇到安装前已知的错误时会停止。`--json` 输出版本为 1 的报告，包含候选 alias、有效 alias、诊断和安装结果。
+缺少 alias 或需要更新时，用同一组入口运行 `pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict`。在线准备由包管理器更新清单和锁文件，遇到安装前已知的阻塞错误会停止。
 
 提交 `prepare` 生成的清单和锁文件。CI 先执行包管理器的冻结安装。如果用 npm 准备了 alias，冻结安装需要沿用 `--legacy-peer-deps`。然后开启离线严格构建。[npm ci](https://docs.npmjs.com/cli/v10/commands/npm-ci/#description)
 
@@ -188,9 +182,7 @@ import { depsConflictResolverVitePlugin } from 'deps-conflict-resolver/vite';
 import legacyDeps from './tools/legacy-deps.cjs';
 
 export default {
-  plugins: [
-    depsConflictResolverVitePlugin({ ...legacyDeps, offline: true, strict: true, ssr: 'auto' }),
-  ],
+  plugins: [depsConflictResolverVitePlugin({ ...legacyDeps, offline: true, strict: true })],
 };
 ```
 
@@ -204,29 +196,31 @@ module.exports = {
 };
 ```
 
-offline=true 禁止 registry 查询及包管理器安装，即使同时设置 autoInstall=true 也不会安装。缺少已验证 alias 时会产生 OFFLINE_ALIAS_MISSING；strict=true 会使未解决的必要依赖、安装失败或实际请求中的上下文歧义报错。默认仍保留自动安装和宽松处理方式。autoInstall=false 只关闭安装，本身不会禁止版本查询。
+`offline: true` 同时禁止 registry 查询和包管理器安装，优先于 `autoInstall`。缺少已验证 alias 时会产生 `OFFLINE_ALIAS_MISSING`。`strict: true` 将未解决的必要依赖、安装失败或实际请求中的上下文歧义视为错误。默认配置允许自动安装并宽松处理这些问题。单独设置 `autoInstall: false` 时，解析器仍可查询 registry。
 
 ### 预览入口配置
 
-`init` 根据已安装包的清单和显式 `peerOverrides` 建议入口。默认输出预览，`--write-config` 可以写入一个新 JSON 文件。确认建议的入口后，使用同一份配置完成准备和构建。
+入口包名还不清楚时，可以用 `init` 根据已安装包的清单和显式 `peerOverrides` 获取建议。用 `--write-config` 将建议写入新的 JSON 文件，确认后供构建与按需准备共用。
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
-pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict
-pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --strict --json --timings
 ```
 
-使用过预览版的项目，把构建配置中的 `preparedPlan: true` 替换为 `offline: true`，并使用普通的 `prepare --strict`。配置 `onAnalysisComplete` 时，每次准备都会重新分析，以便回调观察当次结果。
+使用过预览版的项目，把构建配置中的 `preparedPlan: true` 替换为 `offline: true`，并使用普通的 `prepare --strict`。发布包包含迁移记录。 [变更日志](./CHANGELOG.md#preview-migration)
 
 `doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告阶段耗时及分析过程中的文件探针次数。分析、依赖图和 Registry 阶段可能重叠。Vite 的 `debug: true` 也会输出实际执行的预构建耗时与缓存键。
 
+`PEER_NOT_DECLARED` 表示宿主缺少 peer 声明。`doctor` 会列出每个消费方的实际目录、要求的范围以及从安装树观察到的 provider。如果能判定范围是否匹配，报告会显示兼容状态。JSON 中可以从 `peerRequests` 读取这些证据。严格模式会报告该声明缺口，即使消费方当前能解析到兼容 provider。
+
 `doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
+
+默认日志汇总未解决问题。需要查看 alias 查找和分析过程时，开启 `debug: true`。Vite 插件沿用宿主的 `logLevel`。
 
 在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 和 `_authToken`，以及现代 Yarn 的 `npmScopes`、`npmRegistries` 和对应的 `npmAuthToken` 或 `npmAuthIdent`。凭据从当前进程读取插值变量，并绑定到声明时的源地址。含凭据的查询会拒绝重定向。现代 Yarn 的 HTTP 源须匹配 `unsafeHttpWhitelist`，支持主机名、`*.example.com` 形式和 `*`。
 
 Vite 的 ssr='auto' 会把受影响的包和有效 alias 加入 ssr.noExternal，开发时也将它们加入 SSR 预构建并使用相同的 alias 解析规则，使 CommonJS 的 require 和 ESM 的 import 都能重定向。默认 ssr='manual'，由使用者配置。已有 noExternal=true 和 SSR 预构建配置会合并保留。显式 ssr.external 仍遵循 Vite 自身的优先级；需要自动重定向时，应避免同时外置这些包或禁用 SSR 预构建。
 
-开发预构建只将有效 alias、直接消费方和 includeRedirects 作为入口，再跟随实际的 import / require，不会提前加载整个依赖清单。显式 ssr.external 和 SSR optimizeDeps.exclude（包括 environments.ssr 的配置）优先于自动生成的配置；外置的依赖也会传给 SSR 优化器。显式排除需要重定向的消费方时，需要手动配置其解析方式。
+客户端开发预构建自动加入有效 alias。启用 `ssr: 'auto'` 时，SSR 开发预构建还会加入直接消费方和 `includeRedirects` 指定的入口，再跟随实际导入。显式 `ssr.external` 和 SSR `optimizeDeps.exclude`（包括 `environments.ssr` 的配置）优先于自动生成的配置。外置的依赖也会传给 SSR 优化器。显式排除需要重定向的消费方时，需要手动配置其解析方式。
 
 ssr.external=true（Vite 5+）也作用于预构建入口内部的依赖；noExternal 中包名或正则匹配的依赖继续内联。外置入口从原消费方解析，保留嵌套版本及 import/require 条件导出，避免优化器缓存目录改变其解析结果。 外置模块通过 Node 原生加载，保留其 namespace 身份、模块缓存及 live bindings，不依赖默认导出探测。
 
@@ -252,6 +246,8 @@ console.log(resolver.explainResolution('vue', '/absolute/path/to/legacy-lib/inde
 ```
 
 explainResolution 返回 resolved、reason、aliases 和 matchedPaths。reason 可以表示已重定向、被排除、没有匹配、未初始化或多版本歧义；它也会说明 beforeResolve 钩子是否接管请求。诊断使用稳定的 code，无需解析日志。严格初始化失败时可以捕获导出的 ResolutionError 并读取 diagnostics。
+
+`hasConflict` 表示存在未满足的入口 peer 约束，包括宿主未声明的 peer。`needsAlias` 表示宿主已声明且安装了该 peer，当前冲突需要选择另一个版本，可能通过复用已有 alias 解决。
 
 需要只检查静态重定向规则、避免执行用户回调时，可传入第三个参数 `{ skipHook: true }`。同一实例并发调用 installDependencies() 会共享一次准备；安装未结束时 invalidate() 会抛错，应先等待安装完成。
 
@@ -331,7 +327,7 @@ import Vue from 'vue'; // → 解析到 vue (3.x)
 - **冲突检测范围**：只检测用户指定的 `dependencies` 所选入口实例的 `peerDependencies` 与主工程的版本冲突。子依赖的 `peerDependencies` 会参与依赖图构建和运行时重定向判断，但不会单独触发别名安装。标记为 `optional: true` 的入口 peer 会完全跳过，不产生冲突、missing 警告或 alias。
 - **重定向范围**：冲突 peer 的声明包及其 `dependencies`/`peerDependencies` 会递归加入重定向候选列表；冲突目标包自身（如 `vue`、`vue-router`），以及明确声明仅兼容宿主版本而不兼容目标别名的子依赖（如 Vue 2 依赖树中触达的 `peerDependencies: { vue: "3.x" }` 包及其专有子树）会自动跳过，避免主工程或宿主生态包被误重定向。
 - **嵌套版本**：依赖图以规范化的实际安装目录为节点，并从所属包目录解析子依赖。同名但不同版本的嵌套实例会保留为不同节点，生成的重定向规则优先按 importer 路径匹配；因此 `excludeRedirects` 也会作用于具体实例及其子树，而不是简单按包名全局去重。
-- **`excludeRedirects`**：从重定向候选列表中剔除指定包，适用于运行时实际使用宿主 Vue 3 版本的共享包（如 `vue-demi`、`pinia`）。
+- 同一个请求同时命中 `includeRedirects` 和 `excludeRedirects` 时，以排除为准。例如同时用 `{ vue: ['legacy-helper'] }` 配置两项，`legacy-helper` 内的 `import 'vue'` 交给构建器解析。已有 Vue 重定向规则时，可以用 `explainResolution()` 检查该 importer 的 `excluded` 结果。
 - **`includeRedirects`**：按包名将指定包强制加入重定向列表。`includeRedirects` 在 `excludeRedirects` 之前应用，不会触发新的别名安装，也不会自动展开子依赖树。
 - **`peerOverrides`**：覆写指定依赖包声明的 `peerDependencies` 范围（覆盖同名声明、取消其 `optional` 跳过，或补充缺失声明）。键支持 `<包名>` 或 `<包名>@<semver范围>`（如 `'@rili/ui@1.x'`，版本范围匹配包含 prerelease 标签，避免同包多版本共存时误伤已升级到宿主版本的新主版本；多个选择器命中时按 `纯包名 < 版本范围 < 精确版本` 逐 peer 合并）。被覆写的入口包会正常参与冲突检测、别名复用/安装，并按物理路径自动接管其整棵依赖子树（同时仍自动跳过仅兼容宿主版本的子包）。
 - **别名安装与复用**：只为“主工程已声明且版本冲突”的依赖自动安装别名；未声明的 peer 依赖只输出警告，不自动安装。已安装且身份/版本匹配的 local 或 workspace alias 会复用（无需 registry 和安装）；声明但尚未安装的 workspace alias 不算可复用。已有目录身份或版本不匹配时会报告 alias collision，并保持原目录不变，不原地覆盖。

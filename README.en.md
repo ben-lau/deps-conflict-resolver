@@ -38,6 +38,8 @@ pnpm add deps-conflict-resolver -D
 
 ## Usage
 
+Set `dependencies` to the entry packages that need an isolated peer version. If compatible aliases are already installed, build with the offline strict configuration below. When you need to install or update aliases, run `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict` from the host project, substituting your entry package. Commit the resulting manifest and lockfile changes.
+
 ### Vite
 
 ```typescript
@@ -48,13 +50,9 @@ import { depsConflictResolverVitePlugin } from 'deps-conflict-resolver/vite';
 export default defineConfig({
   plugins: [
     depsConflictResolverVitePlugin({
-      // Packages to analyze
       dependencies: ['legacy-vue2-library'],
-
-      // Optional
-      autoInstall: true, // Auto-install missing aliased dependencies
-      packageManager: 'npm', // npm | yarn | pnpm
-      debug: false, // Enable debug logging
+      offline: true,
+      strict: true,
     }),
   ],
 });
@@ -86,8 +84,8 @@ module.exports = {
   plugins: [
     new DepsConflictResolverWebpackPlugin({
       dependencies: ['legacy-vue2-library'],
-      autoInstall: true,
-      packageManager: 'npm',
+      offline: true,
+      strict: true,
     }),
   ],
 };
@@ -101,7 +99,8 @@ import { createResolver } from 'deps-conflict-resolver';
 const resolver = await createResolver({
   dependencies: ['legacy-vue2-library'],
   projectRoot: process.cwd(),
-  autoInstall: true,
+  offline: true,
+  strict: true,
 });
 
 // Get analysis results
@@ -158,25 +157,20 @@ Version queries use the detected registry. Alias installation inherits the packa
 
 ## Diagnose, Prepare, and Build Offline
 
-You can pass package names directly to the CLI. To share `peerOverrides`, an alias prefix, or redirect scopes with your build plugin, extract the options into a module in your project. This example uses `tools/legacy-deps.cjs`.
+You can pass package names directly to the CLI. To share `peerOverrides`, an alias prefix, or redirect scopes with your build plugin, extract the options into a module in your project. Start with the entry packages and add settings as needed.
 
 ```js
 // tools/legacy-deps.cjs
 module.exports = {
   dependencies: ['legacy-lib'],
-  peerOverrides: { 'legacy-lib': { vue: '^2' } },
 };
 ```
 
 Pass `--config` to import that object. The CLI accepts JSON, an ESM `export default`, or a CommonJS `module.exports`. Options set to `undefined` are treated as omitted. Positional package names and CLI flags override the corresponding options from the file. Relative paths passed in `--config`, `--root`, or `projectRoot` are resolved from the CLI's working directory. To anchor `projectRoot` to the module, build an absolute path with `require('node:path').resolve(__dirname, '..')` in the module.
 
-```bash
-pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --json
-pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict
-pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict --json
-```
+Use `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` to troubleshoot the installed tree. Add `--json` for a version 1 report with planned aliases, active aliases, diagnostics, and installation outcomes. With no entry packages on the command line or in the options file, `doctor` scans the project's `dependencies` and installed `optionalDependencies`, skipping npm alias declarations.
 
-`doctor` analyzes the installed tree. When neither source selects package names, it scans the project's `dependencies` and installed `optionalDependencies`, skipping npm aliases. `prepare` takes package names from either source and uses the package manager to update the manifest and lockfile in online mode. `prepare --strict` stops before installing if analysis finds a blocking error. `--json` emits a version 1 report containing planned aliases, active aliases, diagnostics, and installation outcomes.
+When aliases are missing or need updating, run `pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict` with the same entries. Online preparation uses the package manager to update the manifest and lockfile. It stops before installing when analysis finds a blocking error.
 
 Commit the manifest and lockfile produced by `prepare`. Run a frozen install in CI. When npm prepared the aliases, use `npm ci --legacy-peer-deps` to match the installation flags. Then build in offline strict mode. [npm ci](https://docs.npmjs.com/cli/v10/commands/npm-ci/#description)
 
@@ -188,9 +182,7 @@ import { depsConflictResolverVitePlugin } from 'deps-conflict-resolver/vite';
 import legacyDeps from './tools/legacy-deps.cjs';
 
 export default {
-  plugins: [
-    depsConflictResolverVitePlugin({ ...legacyDeps, offline: true, strict: true, ssr: 'auto' }),
-  ],
+  plugins: [depsConflictResolverVitePlugin({ ...legacyDeps, offline: true, strict: true })],
 };
 ```
 
@@ -204,29 +196,31 @@ module.exports = {
 };
 ```
 
-offline=true prohibits registry queries and package-manager installation, including when autoInstall=true is also supplied. Missing verified aliases produce OFFLINE_ALIAS_MISSING. strict=true rejects unresolved required dependencies, installation failures, and ambiguous runtime requests. Automatic installation and permissive handling remain the defaults. autoInstall=false alone does not prohibit registry queries.
+`offline: true` prohibits registry queries and package-manager installation and takes precedence over `autoInstall`. Missing verified aliases produce `OFFLINE_ALIAS_MISSING`. `strict: true` rejects unresolved required dependencies, installation failures, and ambiguous runtime requests. The defaults allow automatic installation and permissive handling. With only `autoInstall: false` set, the resolver can still query the registry.
 
 ### Preview Entry Configuration
 
-`init` suggests entries based on installed package manifests and explicit `peerOverrides`. Use `--write-config` to save the result as a new JSON file. Review the entries and use the same options for preparation and builds.
+If you are unsure which entries to configure, `init` suggests them from installed manifests and explicit `peerOverrides`. Use `--write-config` to save the suggestions as a new JSON file. Review the entries and share the options between builds and preparation when needed.
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
-pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict
-pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --strict --json --timings
 ```
 
-If you used the preview, replace `preparedPlan: true` in your build configuration with `offline: true`. Use the standard `prepare --strict` command. With an `onAnalysisComplete` hook, each preparation runs a fresh analysis so the hook can inspect the current result.
+If you used the preview, replace `preparedPlan: true` in your build configuration with `offline: true` and use the standard `prepare --strict` command. The release package includes the migration note. [Changelog](./CHANGELOG.md#preview-migration)
 
 `doctor --timings`, `prepare --timings`, and the core `getTimings()` report phase durations and filesystem probes during analysis. Durations can overlap. Vite's `debug: true` also logs the duration and cache key of optimizer runs.
 
+`PEER_NOT_DECLARED` reports a missing host declaration. For each consumer, `doctor` shows its physical directory, required range, and the provider observed in the installed tree. It shows whether the provider satisfies the range when that can be verified. The JSON report exposes this evidence in `peerRequests`. Strict mode reports the missing declaration even when the consumer currently resolves a compatible provider.
+
 `doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entries and their direct dependencies. For linked entries, it checks required peers from the consumer's physical directory. In strict builds, Vite and Webpack validate requests that the installed tree could not verify when they resolve the import, allowing a compatible provider supplied by the bundler. A build can pass when it never resolves that import. `doctor --strict` still reports required peers missing from the installed tree. Explicit `excludeRedirects` delegates matching requests to the bundler and warns when the known native provider is incompatible.
+
+Default logs summarize unresolved conditions. Set `debug: true` for analysis and alias lookup details. The Vite plugin follows the host's `logLevel`.
 
 Online metadata queries support `@scope:registry` and `_authToken` in `.npmrc`, as well as Modern Yarn's `npmScopes`, `npmRegistries`, and their `npmAuthToken` or `npmAuthIdent` credentials. Variables expand from the current process environment. Credentials stay bound to their configured registry, and authenticated requests reject redirects. Modern Yarn HTTP registries require an `unsafeHttpWhitelist` match. The whitelist supports hostnames, patterns such as `*.example.com`, and `*`.
 
 Vite's ssr='auto' adds affected packages and active aliases to ssr.noExternal. During development it also includes them in SSR pre-bundling with the same alias resolution rules, redirecting both CommonJS require and ESM import requests. The default is ssr='manual'. Existing noExternal=true and SSR optimizer settings are preserved and merged. Explicit ssr.external entries retain Vite's own precedence; avoid externalizing affected packages or disabling SSR pre-bundling when automatic redirection is needed.
 
-Development pre-bundling uses active aliases, direct consumers, and includeRedirects as entries, then follows actual import / require requests instead of eagerly loading every declared dependency. Explicit ssr.external and SSR optimizeDeps.exclude settings, including environments.ssr settings, take precedence over generated configuration. Externals are also forwarded to the SSR optimizer. Consumers explicitly excluded from automatic handling require manual resolution configuration.
+Client pre-bundling automatically includes active aliases. With `ssr: 'auto'`, the SSR development optimizer also includes direct consumers and `includeRedirects` entries, then follows actual imports. Explicit `ssr.external` and SSR `optimizeDeps.exclude` settings, including `environments.ssr` settings, take precedence over generated configuration. Externals are also forwarded to the SSR optimizer. Consumers explicitly excluded from automatic handling require manual resolution configuration.
 
 ssr.external=true (Vite 5+) also applies inside pre-bundled entries; dependencies matching noExternal package names or patterns remain bundled. External entry points resolve from their original consumer, preserving nested versions and import/require conditions instead of resolving from the optimizer cache directory. Native external loading preserves namespace identity, Node's module cache and live bindings without guessing default exports.
 
@@ -252,6 +246,8 @@ console.log(resolver.explainResolution('vue', '/absolute/path/to/legacy-lib/inde
 ```
 
 explainResolution returns resolved, reason, aliases, and matchedPaths. Reasons distinguish redirection, exclusion, no match, inactive state, ambiguity, and beforeResolve hook handling. Diagnostics have stable codes and do not require parsing log messages. Strict initialization failures throw the exported ResolutionError, which exposes diagnostics.
+
+`hasConflict` indicates an unsatisfied entry peer constraint, including an undeclared host peer. `needsAlias` indicates a conflict with a declared, installed host peer that requires selecting another version. That version can be supplied by reusing an installed alias.
 
 Pass `{ skipHook: true }` as the third argument to inspect static rules without executing user callbacks. Concurrent installDependencies() calls on one instance share preparation; invalidate() rejects while installation is pending.
 
@@ -331,7 +327,7 @@ import Vue from 'vue'; // → resolves to vue (3.x)
 - **Conflict Detection Scope**: The resolver checks each entry instance selected by `dependencies` for peer conflicts against the host project. Transitive peers contribute to the installed graph and redirect matching. Entry peers marked `optional: true` are skipped entirely and produce no conflict, missing-peer warning, or alias.
 - **Redirect Scope**: Packages that declare conflicting peers and all their sub-dependencies (`dependencies` + `peerDependencies` recursively) are added to the redirect candidate list. The conflict target packages themselves (e.g., `vue`, `vue-router`), as well as descendants whose declared `peerDependencies` or `dependencies` match the host version but are incompatible with the selected alias (for example a Vue 3 package with `peerDependencies: { vue: "3.x" }` reached through a Vue 2 tree, along with its exclusive subtree), are automatically skipped to prevent host-compatible packages from being redirected to the older alias.
 - **Nested Versions**: The installed dependency graph is keyed by normalized package directories, and each child is resolved relative to its owning package. Nested instances with the same name but different versions remain distinct; generated redirect rules prefer importer-path matching. Consequently, `excludeRedirects` applies to concrete package instances and their subtrees rather than globally deduplicating by name.
-- **`excludeRedirects`**: Removes specified packages from the redirect candidate list. Useful for shared packages (e.g., `vue-demi`, `pinia`) that actually use the host's Vue 3 version at runtime.
+- When a request matches both `includeRedirects` and `excludeRedirects`, the exclusion takes precedence. For example, with `{ vue: ['legacy-helper'] }` in both settings, the bundler resolves `import 'vue'` from `legacy-helper` normally. With an active Vue redirect rule, `explainResolution()` reports `excluded` for that importer.
 - **`includeRedirects`**: Forces specified packages by name into the redirect list. Applied before `excludeRedirects`; does not trigger new alias installation or expand dependency subtrees.
 - **`peerOverrides`**: Overrides declared `peerDependencies` ranges for specified packages (replacing existing ranges, promoting optional peers, or supplying omitted peers). Keys support `<name>` or `<name>@<semverRange>` (e.g., `'@rili/ui@1.x'`, matching prerelease versions so multi-version trees can target only the legacy major without affecting host-compatible versions; multiple matches merge per peer with `name-only < range < exact version` precedence). Overridden entry packages participate in conflict detection, alias reuse/installation, and path-scoped subtree collection automatically (while still skipping descendants that only match the host).
 - **Alias Installation and Reuse**: Aliases are only auto-installed for dependencies that are "declared by the host project with a version conflict." Undeclared peer dependencies only emit a warning without auto-installation. A matching installed local or workspace alias is reused without registry access or installation; a declared but uninstalled workspace alias is not reusable. If an existing alias directory has the wrong identity or version, the resolver reports a collision and leaves that directory unchanged rather than replacing it.

@@ -63,17 +63,17 @@ export interface PeerConflict {
   requestedBy: DependencyPath[];
 
   /**
-   * 冲突的版本范围（与主工程版本不兼容的）
+   * 未满足的 peer 请求及其版本范围
    */
   conflictingRanges: DependencyPath[];
 
   /**
-   * 是否存在版本范围不兼容（纯粹描述 peer 范围与已安装版本的兼容性，不考虑是否已声明）
+   * 是否存在未满足的入口 peer 约束，包括宿主缺少声明或安装的情形
    */
   hasConflict: boolean;
 
   /**
-   * 是否需要安装别名（= hasConflict + 主工程已声明且已安装该包）
+   * 是否需要选择另一个版本（宿主已声明且安装该 peer，并存在冲突）。可复用兼容 alias。
    */
   needsAlias: boolean;
 }
