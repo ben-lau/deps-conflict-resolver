@@ -4,6 +4,7 @@ import { observedDirectoryEntry, observedLookupManifest } from '../utils/depende
 import { canonicalPath, fileExists, findPackagePath, readPackageJsonCached } from '../utils/fs';
 import { createLogger } from '../utils/logger';
 import {
+  aliasNameStem,
   compare,
   createAliasInstallSpec,
   generateAliasName,
@@ -233,13 +234,13 @@ export class InstalledAliasInventory {
     pendingNames: ReadonlySet<string>,
   ): string {
     const prefix = this.options.aliasPrefix;
-    const baseName = prefix + generateAliasName(packageName, version);
+    const baseName = generateAliasName(packageName, version, prefix);
     const reserved = (name: string) =>
       pendingNames.has(name) || this.isReserved(name, packageName, version);
     if (!reserved(baseName)) return baseName;
 
     const versionSuffix = version.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const nameWithVersion = `${prefix}${packageName.replace(/^@/, '').replace(/\//g, '-')}-${versionSuffix}`;
+    const nameWithVersion = `${aliasNameStem(packageName, prefix)}-${versionSuffix}`;
     if (!reserved(nameWithVersion)) return nameWithVersion;
 
     let counter = 2;

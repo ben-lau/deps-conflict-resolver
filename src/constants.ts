@@ -5,6 +5,8 @@ import type { PackageManagerType } from './types/index';
  */
 export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 
+export const DEFAULT_ALIAS_PREFIX = 'aliased-';
+
 /**
  * Lock 文件与包管理器的映射
  */
