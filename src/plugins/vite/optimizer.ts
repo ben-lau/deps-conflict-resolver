@@ -35,8 +35,13 @@ interface OptimizerResolveOptions {
   reportRun?: (engine: 'esbuild' | 'rolldown', key: string, milliseconds: number) => void;
 }
 
-export function aliasRequestFilter(mappings: readonly AliasPathMapping[]): RegExp | undefined {
-  const originals = [...new Set(mappings.map(({ originalName }) => originalName))];
+export function aliasRequestFilter(
+  mappings: readonly AliasPathMapping[],
+  peerRequests: readonly string[] = [],
+): RegExp | undefined {
+  const originals = [
+    ...new Set([...mappings.map(({ originalName }) => originalName), ...peerRequests]),
+  ];
   return originals.length
     ? new RegExp('^(' + originals.map(escapeRegex).join('|') + ')([/?#]|$)')
     : undefined;
@@ -118,27 +123,33 @@ function esbuildPlugin(
       build.onResolve({ filter }, (args) => {
         if (args.pluginData === resolvingRedirect) return null;
         const redirected = resolveOptimizerRequest(resolver, args.path, args.importer);
-        if (!redirected?.target) return null;
+        const verify = getResolverBuild(resolver).peerProviderCheck(args.path, args.importer);
+        if (!redirected?.target && !verify) return null;
+        const target = redirected?.target ?? args.path;
         const resolveDir =
-          redirected.source === 'alias' ? projectRoot : args.resolveDir || dirname(args.importer);
+          redirected?.source === 'alias' ? projectRoot : args.resolveDir || dirname(args.importer);
         if (typeof build.resolve === 'function') {
           // Preserve external/namespace/sideEffects/suffix and diagnostics.
-          return build.resolve(redirected.target, {
+          const resolution = build.resolve(target, {
             kind: args.kind,
             resolveDir,
             importer: args.importer,
             pluginData: resolvingRedirect,
           });
+          return verify
+            ? resolution.then((result) => {
+                verify(result.path, result.external);
+                return result;
+              })
+            : resolution;
         }
         try {
-          return {
-            path: createRequire(join(resolveDir, 'package.json')).resolve(redirected.target),
-          };
+          const path = createRequire(join(resolveDir, 'package.json')).resolve(target);
+          verify?.(path);
+          return { path };
         } catch (error) {
           return {
-            errors: [
-              { text: 'Cannot resolve redirect ' + redirected.target + ': ' + String(error) },
-            ],
+            errors: [{ text: 'Cannot resolve ' + target + ': ' + String(error) }],
           };
         }
       });
@@ -177,13 +188,17 @@ function rolldownPlugin(
       handler(source, importer, resolveOptions) {
         if (!filter.test(source)) return null;
         const redirected = resolveOptimizerRequest(resolver, source, importer);
-        if (!redirected?.target) return null;
-        const origin = redirected.source === 'alias' ? join(projectRoot, 'package.json') : importer;
-        return this.resolve(redirected.target, origin, {
+        const verifyPeer = getResolverBuild(resolver).peerProviderCheck(source, importer);
+        if (!redirected?.target && !verifyPeer) return null;
+        const origin =
+          redirected?.source === 'alias' ? join(projectRoot, 'package.json') : importer;
+        return this.resolve(redirected?.target ?? source, origin, {
           ...resolveOptions,
           skipSelf: true,
         }).then((resolved) => {
-          if (!resolved) throw new Error('Cannot resolve active redirect: ' + redirected.target);
+          verifyPeer?.(resolved?.id, Boolean(resolved?.external));
+          if (!resolved && redirected)
+            throw new Error('Cannot resolve active redirect: ' + redirected.target);
           return resolved;
         });
       },
@@ -214,7 +229,8 @@ export function createOptimizerOptions(
     .update(JSON.stringify([OPTIMIZER_CACHE_VERSION, resolver.getResolutionFingerprint(), hookKey]))
     .digest('hex');
   const filter = filterRequests
-    ? (aliasRequestFilter(mappings) ?? (guardChanges || reportRun ? /^$/ : undefined))
+    ? (aliasRequestFilter(mappings, getResolverBuild(resolver).peerProviderRequests()) ??
+      (guardChanges || reportRun ? /^$/ : undefined))
     : bareRequestFilter;
   if (Number.parseInt(viteVersion, 10) >= 8) {
     return {

@@ -1,10 +1,109 @@
-import type { AliasMapping, PeerConflict, ResolvedOptions, ResolverDiagnostic } from '../types';
+import { basename, dirname, isAbsolute } from 'node:path';
+import type {
+  AliasMapping,
+  PackageJson,
+  PeerConflict,
+  ResolvedOptions,
+  ResolverDiagnostic,
+} from '../types';
+import { iterateParentDirs } from '../utils/fs';
 import { isValidRange, isValidVersion, satisfies } from '../utils/semver';
-import { resolveDependencyRequirement, type VersionSpecResolver } from '../utils/version-spec';
-import { createDirectoryScopeMatcher } from './scope-paths';
+import {
+  matchesProvider,
+  resolveDependencyRequirement,
+  type VersionSpecResolver,
+} from '../utils/version-spec';
+import { createDirectoryScopeMatcher, normalizePath } from './scope-paths';
 import type { InstalledDependencyGraph, InstalledPackageNode } from './dependency-graph';
+import { ResolutionError } from './resolution-error';
 
-type ResolveAlias = (peer: string, importerPath: string) => AliasMapping | undefined;
+type ResolveAlias = (
+  peer: string,
+  importerPath: string,
+) => { mapping?: AliasMapping; excluded?: true } | undefined;
+
+export interface RequiredPeerProviderCheck {
+  packageName: string;
+  importerPath: string;
+  requester: string;
+  expectedName: string;
+  range: string;
+}
+
+export type VerifyPeerProvider = (resolvedPath?: string, external?: boolean) => void;
+
+function providerDiagnostic(
+  { packageName, importerPath, requester, expectedName, range }: RequiredPeerProviderCheck,
+  manifest?: Pick<PackageJson, 'name' | 'version'>,
+  providerPath?: string,
+): ResolverDiagnostic {
+  const expected = `${requester} requires ${expectedName}@${range}`;
+  return {
+    code: manifest ? 'PEER_PROVIDER_MISMATCH' : 'PEER_PROVIDER_MISSING',
+    severity: 'error',
+    packageName,
+    requestedBy: [requester],
+    importerPaths: [importerPath],
+    message: manifest
+      ? `${expected} but resolves to ${manifest.name ?? '(unnamed package)'}@${manifest.version ?? '(unknown version)'}${providerPath ? ` at ${providerPath}` : ''}`
+      : `${expected} but no provider could be verified from ${importerPath}${providerPath ? ` (resolved to ${providerPath})` : ''}`,
+  };
+}
+
+/** Defer uncertain native lookups until the bundler resolves an actual import. */
+export function createPeerProviderVerifier(
+  checks: readonly RequiredPeerProviderCheck[],
+  modulePaths: (path: string) => string[],
+  readManifest: (directory: string) => PackageJson | null,
+) {
+  const byRequest = new Map<string, RequiredPeerProviderCheck[]>();
+  for (const check of checks) {
+    const peers = byRequest.get(check.packageName) ?? [];
+    peers.push({ ...check, importerPath: normalizePath(check.importerPath) });
+    byRequest.set(check.packageName, peers);
+  }
+
+  return {
+    requests: [...byRequest.keys()],
+    forRequest(packageName: string, importer?: string): VerifyPeerProvider | undefined {
+      const peers = byRequest.get(packageName);
+      if (!peers || !importer || !isAbsolute(importer)) return undefined;
+      const paths = modulePaths(importer);
+      const relevant = peers.filter(({ importerPath }) => {
+        const prefix = importerPath + '/';
+        return paths.some(
+          (path) =>
+            path === importerPath ||
+            (path.startsWith(prefix) && !path.slice(prefix.length).includes('node_modules/')),
+        );
+      });
+      if (relevant.length === 0) return undefined;
+
+      return (resolvedPath, external) => {
+        // Runtime externals with no file are resolved by the host environment.
+        if (external && (!resolvedPath || !isAbsolute(resolvedPath))) return;
+        let manifest: PackageJson | undefined;
+        let providerPath = resolvedPath;
+        if (resolvedPath && isAbsolute(resolvedPath)) {
+          const physical = modulePaths(resolvedPath).at(-1) ?? resolvedPath;
+          for (const directory of iterateParentDirs(dirname(physical))) {
+            if (basename(directory) === 'node_modules') break;
+            const candidate = readManifest(directory);
+            if (candidate?.name || candidate?.version) {
+              manifest = candidate;
+              providerPath = directory;
+              break;
+            }
+          }
+        }
+        const errors = relevant
+          .filter(({ expectedName, range }) => !matchesProvider(manifest, expectedName, range))
+          .map((check) => providerDiagnostic(check, manifest, providerPath));
+        if (errors.length) throw new ResolutionError(errors);
+      };
+    },
+  };
+}
 
 /** Check the installed peer requests whose providers can be determined from the graph. */
 export function validateInstalledPeerProviders(
@@ -14,6 +113,7 @@ export function validateInstalledPeerProviders(
   options: ResolvedOptions,
   detector: VersionSpecResolver,
   diagnostics: ResolverDiagnostic[],
+  deferRequiredCheck?: (check: RequiredPeerProviderCheck) => void,
 ): void {
   const candidates = mappings.filter(({ installSpec }) => !installSpec || options.autoInstall);
   const originals = new Set(candidates.map(({ originalName }) => originalName));
@@ -22,11 +122,20 @@ export function validateInstalledPeerProviders(
   const resolveAlias: ResolveAlias = (peer, importerPath) => {
     if (!originals.has(peer)) return undefined;
     matcher ??= createDirectoryScopeMatcher(candidates, options);
-    const { resolved: alias } = matcher(peer, importerPath);
-    return alias ? byAlias.get(alias) : undefined;
+    const { reason, resolved: alias } = matcher(peer, importerPath);
+    if (reason === 'excluded') return { excluded: true };
+    return alias ? { mapping: byAlias.get(alias) } : undefined;
   };
 
-  validateShadowedHostPeers(graph, conflicts, detector, diagnostics, resolveAlias);
+  validateRequiredPeers(
+    graph,
+    conflicts,
+    options,
+    detector,
+    diagnostics,
+    resolveAlias,
+    deferRequiredCheck,
+  );
   validateDirectTransitivePeers(graph, detector, diagnostics, resolveAlias);
   validateOptionalPeers(graph, detector, diagnostics, resolveAlias);
 }
@@ -55,7 +164,7 @@ function validateOptionalPeers(
         if (!entry.optional) continue;
         const expected = resolveDependencyRequirement(peer, entry.range, detector);
         if (!isValidRange(expected.range)) continue;
-        const alias = resolveAlias(peer, node.packagePath);
+        const alias = resolveAlias(peer, node.packagePath)?.mapping;
         // Final analysis after installation checks the actual provider. Avoid
         // warning about the host during a preparation that plans to replace it.
         if (
@@ -94,15 +203,16 @@ function installedProvider(
   return providerId ? graph.nodes.get(providerId) : undefined;
 }
 
-function validateShadowedHostPeers(
+function validateRequiredPeers(
   graph: InstalledDependencyGraph,
   conflicts: readonly PeerConflict[],
+  options: ResolvedOptions,
   detector: VersionSpecResolver,
   diagnostics: ResolverDiagnostic[],
   resolveAlias: ResolveAlias,
+  defer?: (check: RequiredPeerProviderCheck) => void,
 ): void {
   for (const { packageName, mainProjectVersion, requestedBy } of conflicts) {
-    if (!mainProjectVersion) continue;
     for (const request of requestedBy) {
       if (!request.packagePath) continue;
       const { name, range } = resolveDependencyRequirement(
@@ -110,22 +220,43 @@ function validateShadowedHostPeers(
         request.requiredRange,
         detector,
       );
-      if (!satisfies(mainProjectVersion, range)) continue;
-      const provider = installedProvider(graph, graph.nodes.get(request.packagePath), packageName);
-      if (!provider || !isValidVersion(provider.version)) continue;
-      if (provider.manifest.name === name && satisfies(provider.version, range)) continue;
-      const alias = resolveAlias(packageName, request.packagePath);
-      if (alias?.originalName === name && satisfies(alias.resolvedVersion, range)) continue;
-      const requester = request.path.join('>');
-      const providerName = provider.manifest.name ?? packageName;
-      diagnostics.push({
-        code: 'PEER_PROVIDER_MISMATCH',
-        severity: 'error',
+      const importer = graph.nodes.get(request.packagePath);
+      const native = installedProvider(graph, importer, packageName);
+      if (matchesProvider(native?.manifest, name, range)) continue;
+      const redirect = resolveAlias(packageName, request.packagePath);
+      const alias = redirect?.mapping;
+      const excluded = options.excludeRedirects[packageName];
+      const delegates =
+        redirect?.excluded ??
+        excluded?.some(
+          (excludedName) =>
+            excludedName === request.path.at(-1) || excludedName === importer?.manifest.name,
+        );
+      if (delegates) {
+        if (!native || !isValidRange(range)) continue;
+      } else {
+        // The planner handles absent host declarations and incompatible host
+        // versions separately. A compatible host can still be invisible here.
+        if (!mainProjectVersion || !satisfies(mainProjectVersion, range)) continue;
+        if (alias?.originalName === name && satisfies(alias.resolvedVersion, range)) continue;
+      }
+      const check = {
         packageName,
-        requestedBy: [requester],
-        importerPaths: [request.packagePath],
-        message: `${requester} requires ${name}@${range} but resolves to ${providerName}@${provider.version} at ${provider.packagePath}`,
-      });
+        importerPath: request.packagePath,
+        requester: request.path.join('>'),
+        expectedName: name,
+        range,
+      };
+      if (defer && !delegates) {
+        defer(check);
+        continue;
+      }
+      const diagnostic = providerDiagnostic(check, native?.manifest, native?.packagePath);
+      if (delegates) {
+        diagnostic.severity = 'warning';
+        diagnostic.message += '. Check the bundler resolution for this excludeRedirects entry.';
+      }
+      diagnostics.push(diagnostic);
     }
   }
 }
@@ -156,7 +287,7 @@ function validateDirectTransitivePeers(
             detector,
           );
           const actual = installedProvider(graph, child, peer);
-          const alias = resolveAlias(peer, child.packagePath);
+          const alias = resolveAlias(peer, child.packagePath)?.mapping;
           const version = alias?.resolvedVersion ?? actual?.version;
           const providerName = alias?.originalName ?? actual?.manifest.name ?? peer;
           if (!version || !isValidVersion(version)) continue;

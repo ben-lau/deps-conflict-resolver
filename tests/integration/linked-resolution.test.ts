@@ -169,6 +169,7 @@ async function bundle(
   app: string,
   tool: 'webpack' | 'vite',
   extraOptions: Partial<DepsConflictResolverOptions> = {},
+  aliases?: Record<string, string>,
 ): Promise<unknown> {
   const options = {
     projectRoot: app,
@@ -183,6 +184,7 @@ async function bundle(
       root: app,
       configFile: false,
       logLevel: 'silent',
+      resolve: { alias: aliases },
       plugins: [vitePlugin(options)],
       build: {
         lib: { entry: join(app, 'entry.mjs'), formats: ['cjs'], fileName: () => 'entry.cjs' },
@@ -197,6 +199,7 @@ async function bundle(
     mode: 'development',
     target: 'node',
     entry: './entry.cjs',
+    resolve: { alias: aliases },
     output: { path: outDir, filename: 'entry.cjs', library: { type: 'commonjs2' } },
     plugins: [new DepsConflictResolverWebpackPlugin(options)],
   });
@@ -301,6 +304,41 @@ it('registers linked manifests outside the Vite root as configuration dependenci
 });
 
 describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
+  it.each(['missing', 'compatible', 'wrong version', 'wrong name'])(
+    'validates the provider that the bundler resolves for a linked peer: %s',
+    async (variant) => {
+      const app = fixture(false, '');
+      const linked = join(app, '../packages/legacy');
+      json(linked, {
+        name: 'legacy',
+        version: '1.0.0',
+        type: 'module',
+        main: './index.js',
+        peerDependencies: { vue: '^3' },
+      });
+      rmSync(join(linked, 'node_modules/vue'));
+      if (variant === 'missing') {
+        await expect(bundle(app, tool)).rejects.toThrow(/vue/);
+        return;
+      }
+
+      const provider = join(app, '../custom-provider');
+      const name = variant === 'wrong name' ? 'vue-fork' : 'vue';
+      const version = variant === 'wrong version' ? '2.7.16' : '3.1.0';
+      json(provider, { name, version, type: 'module' });
+      const target = join(provider, 'entry.js');
+      writeFileSync(target, `export const version = '${version}';`);
+      const building = bundle(app, tool, {}, { vue: target });
+      if (variant === 'compatible') {
+        expect(await building).toBe('3.1.0');
+      } else {
+        await expect(building).rejects.toThrow(
+          new RegExp(`PEER_PROVIDER_MISMATCH.*legacy requires vue@\\^3.*${name}@${version}`, 's'),
+        );
+      }
+    },
+  );
+
   it('resolves aliases with the same module of options imported by the CLI', async () => {
     const app = fixture(false, '');
     const file = join(app, 'my-resolver-options.cjs');

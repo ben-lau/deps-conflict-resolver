@@ -19,6 +19,8 @@ const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
     'Declare a compatible peer in the host manifest, or verify the entry package’s peer range.',
   PEER_NOT_INSTALLED:
     'Install the host dependencies with its package manager and repeat the check.',
+  PEER_PROVIDER_MISSING:
+    'Install a compatible peer where the linked consumer can resolve it, or configure the bundler to resolve it to that provider.',
   PEER_PROVIDER_MISMATCH:
     'Inspect the reported nested provider and align its installed name and version with the consumer’s peer declaration.',
   REGISTRY_ERROR:

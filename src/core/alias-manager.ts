@@ -15,7 +15,7 @@ import {
   observedRealpath,
 } from '../utils/dependency-inputs';
 import { LruCache } from '../utils/lru-cache';
-import { isPathLikeRequest, isVirtualModuleRequest } from '../utils/module-request';
+import { requestPackageName } from '../utils/module-request';
 import { ResolutionError } from './resolution-error';
 import { describeImporter, describeScope, normalizePath } from './scope-paths';
 import {
@@ -213,13 +213,6 @@ export class AliasManager {
     };
   }
 
-  private requestPackageName(request: string): string {
-    if (!request || isPathLikeRequest(request) || isVirtualModuleRequest(request)) return '';
-    const base = request.split(/[?#]/, 1)[0] ?? '';
-    const parts = base.split('/');
-    return base.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? '');
-  }
-
   private decide(packageName: string, importer?: string): Decision {
     if (!importer) return NO_IMPORTER;
     if (!this.scopes?.hasRules(packageName)) return NO_RULE;
@@ -267,7 +260,7 @@ export class AliasManager {
   }
 
   resolveModule({ request, importer }: ResolveContext): string | null {
-    const packageName = this.requestPackageName(request);
+    const packageName = requestPackageName(request);
     if (!packageName) return null;
     const decision = this.decide(packageName, importer);
     if (decision.reason === 'ambiguous' && this.options.strict) {
@@ -279,7 +272,7 @@ export class AliasManager {
   }
 
   explainResolution(request: string, importer?: string): ResolutionExplanation {
-    const packageName = this.requestPackageName(request);
+    const packageName = requestPackageName(request);
     const decision = packageName ? this.decide(packageName, importer) : NO_RULE;
     return {
       request,
@@ -311,6 +304,10 @@ export class AliasManager {
         findPackagePath(mapping.aliasName, this.options.projectRoot, this.fileSystemCache) ??
         join(this.options.projectRoot, 'node_modules', mapping.aliasName),
     }));
+  }
+
+  modulePaths(path: string): string[] {
+    return this.pathCandidates(path, true).paths;
   }
 }
 

@@ -1056,6 +1056,57 @@ describe('diagnostics and deterministic offline operation', () => {
 });
 
 describe('resolution correctness with installed packages', () => {
+  it('requires a compatible peer to be visible from a linked entry', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', vue: '3.5.0' } });
+    const external = project({
+      name: 'legacy',
+      peerDependencies: { vue: '^3' },
+    });
+    pkg(root, 'vue', { version: '3.5.0' });
+    symlinkSync(external, join(root, 'node_modules/legacy'), 'junction');
+
+    const options = { ...baseOptions(root), offline: true, strict: true };
+    await expect(createResolver(options)).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({
+          code: 'PEER_PROVIDER_MISSING',
+          packageName: 'vue',
+          requestedBy: ['legacy'],
+          importerPaths: [external],
+          message: expect.stringContaining('legacy requires vue@^3'),
+        }),
+      ],
+    });
+
+    pkg(external, 'vue', { version: '3.5.0' });
+    const resolver = await createResolver(options);
+    expect(resolver.getDiagnostics()).toEqual([]);
+  });
+
+  it('warns about an incompatible native peer when its redirect is explicitly excluded', async () => {
+    const root = project({
+      dependencies: { legacy: '1.0.0', vue: '3.5.0', vue2: 'npm:vue@2.7.16' },
+    });
+    const legacy = pkg(root, 'legacy', { peerDependencies: { vue: '^2' } });
+    pkg(root, 'vue', { version: '3.5.0' });
+    pkg(root, 'vue2', { name: 'vue', version: '2.7.16' });
+
+    const resolver = await createResolver({
+      ...baseOptions(root),
+      offline: true,
+      strict: true,
+      excludeRedirects: { vue: ['legacy'] },
+    });
+    expect(resolver.getDiagnostics()).toContainEqual(
+      expect.objectContaining({
+        code: 'PEER_PROVIDER_MISMATCH',
+        severity: 'warning',
+        importerPaths: [legacy],
+        message: expect.stringContaining('vue@3.5.0'),
+      }),
+    );
+  });
+
   it.each(['shared', 'shared-alias'])(
     'warns when host dependency %s shares the legacy instance',
     async (request) => {
@@ -2083,7 +2134,11 @@ describe('resolution correctness with installed packages', () => {
         ResolutionError,
       );
     } else {
-      expect(resolver.getDiagnostics()).toEqual([]);
+      expect(resolver.getDiagnostics()).toEqual(
+        context === 'override'
+          ? [expect.objectContaining({ code: 'PEER_PROVIDER_MISMATCH', severity: 'warning' })]
+          : [],
+      );
       expect(resolver.resolveModule('runtime', join(renderer, 'index.js'))).toBe(
         context === 'override' ? null : 'runtime2',
       );

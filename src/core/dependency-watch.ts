@@ -18,6 +18,7 @@ import {
 } from '../utils/fs';
 import { parseNpmAlias } from '../utils/version-spec';
 import { getProjectPreparation } from './project-preparation';
+import type { RequiredPeerProviderCheck } from './installed-peer-providers';
 
 export interface WatchChanges {
   modifiedFiles?: ReadonlySet<string>;
@@ -63,6 +64,7 @@ function watchFiles(
 export interface AnalyzedProject {
   result: AnalysisResult;
   packageLookups?: PackageLookups;
+  peerProviderChecks?: readonly RequiredPeerProviderCheck[];
 }
 
 export interface AnalysisSnapshot extends AnalyzedProject {

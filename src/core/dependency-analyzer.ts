@@ -62,7 +62,10 @@ import {
   type PlannedAlias,
 } from './alias-peer-resolver';
 import { validateSharedPeerContexts } from './shared-peer-contexts';
-import { validateInstalledPeerProviders } from './installed-peer-providers';
+import {
+  validateInstalledPeerProviders,
+  type RequiredPeerProviderCheck,
+} from './installed-peer-providers';
 import { createDirectoryScopeMatcher } from './scope-paths';
 
 const logger = createLogger('dependency-analyzer');
@@ -305,6 +308,7 @@ export class DependencyAnalyzer {
   async analyze(options?: {
     clearCache?: boolean;
     metrics?: PreparationMetrics;
+    deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
   }): Promise<AnalysisResult> {
     logger.info('Starting dependency analysis...');
     this.watchFiles.clear();
@@ -376,6 +380,7 @@ export class DependencyAnalyzer {
         this.options,
         this.workspaceDetector,
         this.diagnostics,
+        options?.deferRequiredPeerCheck,
       );
       validateSharedPeerContexts(
         this.dependencyGraph,

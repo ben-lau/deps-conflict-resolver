@@ -1,6 +1,7 @@
 import type { Compiler, NormalModule, WebpackPluginInstance, ResolveData } from 'webpack';
 import type { PluginConfig, AnalysisResult } from '../../types/index';
 import { DepsConflictResolver, getResolverBuild } from '../../core/resolver';
+import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
 import { createLogger, LogLevel } from '../../utils/logger';
 import { isPathLikeRequest, isWebpackInternalRequest } from '../../utils/module-request';
 import { join } from 'node:path';
@@ -113,6 +114,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
 
         const { hooks, ...resolverOptions } = this.config;
         this.resolver = new DepsConflictResolver(resolverOptions, hooks);
+        getResolverBuild(this.resolver).deferPeerProviderChecks();
       }
     } catch (error) {
       this.analysisResult = null;
@@ -149,9 +151,10 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
           this.redirectOptions = new WeakMap();
         }
         this.aliasVersions = aliasVersions;
-        this.targets = new Set(
-          resolver.getAliasPathMappings().map(({ originalName }) => originalName),
-        );
+        this.targets = new Set([
+          ...resolver.getAliasPathMappings().map(({ originalName }) => originalName),
+          ...build.peerProviderRequests(),
+        ]);
 
         if (this.analysisResult && this.analysisResult.aliasMappings.length > 0) {
           logger.info(`Planned ${this.analysisResult.aliasMappings.length} alias mappings`);
@@ -254,14 +257,18 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
   }
 
   private moduleResolutionVersion(module: NormalModule, requests?: string[]): string {
-    if (!this.initialized || !module.resource || !this.resolver || this.aliasVersions.size === 0)
+    if (!this.initialized || !module.resource || !this.resolver || this.targets.size === 0)
       return '';
     // Webpack uses nameForCondition() as the issuer when resolving dependencies.
     let importer: string | undefined;
     let versions: string[] | undefined;
+    const build = getResolverBuild(this.resolver);
     for (const request of requests ?? moduleRequests(module)) {
       if (!this.targets.has(originalPackage(request))) continue;
       importer ??= module.nameForCondition?.() ?? module.resource;
+      if (build.peerProviderCheck(request, importer)) {
+        (versions ??= []).push(JSON.stringify([request, this.resolver.getResolutionFingerprint()]));
+      }
       const decision = this.resolver.explainResolution(request, importer, { skipHook: true });
       if (!decision.resolved && decision.reason !== 'ambiguous') continue;
       (versions ??= []).push(
@@ -371,6 +378,14 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       // within this factory and retry at the start of the next compilation.
       let preparation: Promise<void> | undefined;
       let ready = compiler.watchMode || (compiler.running && runPrepared);
+      const peerChecks = this.config.strict
+        ? new WeakMap<ResolveData, VerifyPeerProvider>()
+        : undefined;
+      if (peerChecks) {
+        nmf.hooks.afterResolve?.tap({ name: PLUGIN_NAME, stage: Infinity }, (data) => {
+          peerChecks.get(data)?.(data.createData.resource);
+        });
+      }
       const fail = (error: unknown, callback: ResolveCallback) => {
         logger.error('Error during module resolution:', error);
         callback(this.config.strict ? (error as Error) : undefined);
@@ -385,8 +400,19 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
             (!guarded && this.config.strict) ||
             this.config.hooks?.beforeResolve ||
             (this.targets.size > 0 && this.targets.has(originalPackage(resolveData.request)))
-          )
+          ) {
+            if (peerChecks && this.resolver) {
+              const verify = getResolverBuild(this.resolver).peerProviderCheck(
+                resolveData.request,
+                resolveData.contextInfo.issuer || resolveData.context,
+              );
+              if (verify) {
+                resolveData.cacheable = false;
+                peerChecks.set(resolveData, verify);
+              }
+            }
             this.handleResolve(resolveData);
+          }
         } catch (error) {
           return fail(error, callback);
         }
