@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.7.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.3...v1.7.0) (2027-03-11)
+
+
+### Features
+
+* **core:** guide offline resolver setup and diagnosis ([fcf46e0](https://github.com/ben-lau/deps-conflict-resolver/commit/fcf46e0f7cae2965892d684b176c01639cb2ed01))
+* **core:** honor scoped npm registries for metadata ([3979008](https://github.com/ben-lau/deps-conflict-resolver/commit/39790085c243b089e7ea2b68cd8a27d939d26396))
+* **core:** measure dependency preparation phases ([0178d43](https://github.com/ben-lau/deps-conflict-resolver/commit/0178d43d226e272d655697505bcc4766a263af85))
+* **core:** reuse verified persisted dependency plans ([2053510](https://github.com/ben-lau/deps-conflict-resolver/commit/2053510752a5d7f08bb9e5aabf3a06eaed8aceca))
+
+
+### Bug Fixes
+
+* **core:** check linked peers in generated directories ([9966921](https://github.com/ben-lau/deps-conflict-resolver/commit/9966921b568a818e143786f8504f324454cd4e7e))
+* **core:** explain unchecked peer version candidates ([8701694](https://github.com/ben-lau/deps-conflict-resolver/commit/87016947cae4492c36e1cba1f5b7f4b12a7558c2))
+* **core:** guard against offline redirects changing mid-build ([b842c7b](https://github.com/ben-lau/deps-conflict-resolver/commit/b842c7bbbe2a1ee7bffded2aae9b5613aae4da4e))
+* **core:** honor explicit registry for scoped aliases ([5afad95](https://github.com/ben-lau/deps-conflict-resolver/commit/5afad95a898cd2447a2c19c4f73b80d9477c98b4))
+* **core:** keep failed preparation reports scoped to the attempt ([c1211fe](https://github.com/ben-lau/deps-conflict-resolver/commit/c1211fe4be9eb3017fd5a74f93801b6befaddb83))
+* **core:** make setup and optional peer diagnostics actionable ([5765b7c](https://github.com/ben-lau/deps-conflict-resolver/commit/5765b7c4d40f665c2f965e2ceff9ea9c8c9bf01e))
+* **core:** preserve exact registry scopes during installation ([e6b5cce](https://github.com/ben-lau/deps-conflict-resolver/commit/e6b5cce16ae1e43c929dd6ada72fe65b6d15d729))
+* **core:** preserve workspace peer version constraints ([8a92eec](https://github.com/ben-lau/deps-conflict-resolver/commit/8a92eec9b709f6e56e830c7402fb5cda779e672c))
+* **core:** protect occupied alias installation slots ([f12a8df](https://github.com/ben-lau/deps-conflict-resolver/commit/f12a8df5d5df94f357c786a0ee7e95b61248c32a))
+* **core:** publish dependency preparation failures atomically ([b11e462](https://github.com/ben-lau/deps-conflict-resolver/commit/b11e4621894735bec2ce9e2380e219d95136345b))
+* **core:** respect offline plan lookup policy ([3861a1a](https://github.com/ben-lau/deps-conflict-resolver/commit/3861a1ad9e7156f149c9c11c771010e917a452c2))
+* **core:** revisit peer providers across entry scopes ([7e22e3a](https://github.com/ben-lau/deps-conflict-resolver/commit/7e22e3a369dd7984f1990e523a81d3496af1e747))
+* **core:** verify exact scoped registries on Yarn Classic ([83e5313](https://github.com/ben-lau/deps-conflict-resolver/commit/83e5313ea7d199e015d0f262b62bb792f236a235))
+* **core:** verify pnpm workspace injection sources ([c9196dc](https://github.com/ben-lau/deps-conflict-resolver/commit/c9196dc6bd6eb7501fab43950b9a140959b9ebf7))
+* **core:** verify required peers from their actual consumers ([46b4858](https://github.com/ben-lau/deps-conflict-resolver/commit/46b4858b9dd60e94781262d8baf1298e5b9c467e))
+* **vite:** fall back to directory polling when native watches fail ([0da839a](https://github.com/ben-lau/deps-conflict-resolver/commit/0da839ab50f7238a234ae57a2700333af91a57a3))
+* **vite:** guard native watch against stale alias paths ([bfdab33](https://github.com/ben-lau/deps-conflict-resolver/commit/bfdab333e5e153093830c747af57a766ab9dfb58))
+* **vite:** observe installed links through parent directories ([86dc069](https://github.com/ben-lau/deps-conflict-resolver/commit/86dc069a132744c0179ba74d1f40e2f4d4e90baf))
+* **vite:** recheck missing package lookups before first build ([4f971a8](https://github.com/ben-lau/deps-conflict-resolver/commit/4f971a84530fe60af7d80233ebd748c93107ce82))
+* **vite:** refresh production watch resolutions ([bd3175f](https://github.com/ben-lau/deps-conflict-resolver/commit/bd3175fbac6bd4d813e0b9e961b08527ef95ef71))
+* **vite:** reject retired options when creating the plugin ([f4398a8](https://github.com/ben-lau/deps-conflict-resolver/commit/f4398a8a6c12a727c7f9cda2e9b23df6006e1ab0))
+* **vite:** track installed package paths across watch builds ([6e31050](https://github.com/ben-lau/deps-conflict-resolver/commit/6e31050cf8fd7ff1cac3d31397de1ab70adf6a79))
+* **vite:** track watch rebuilds by environment ([834c7bd](https://github.com/ben-lau/deps-conflict-resolver/commit/834c7bd570692f9830d8610ce46c8760e8ee23d7))
+* **vite:** verify installed paths before publishing builds ([3933dad](https://github.com/ben-lau/deps-conflict-resolver/commit/3933dad6c9bab0ba7f7fd6fb356e43cc82ae0887))
+* **vite:** watch installed providers and nearer slots ([b60fd01](https://github.com/ben-lau/deps-conflict-resolver/commit/b60fd01549c57612179c28d35b3d41f3d492eeac))
+* **webpack:** isolate strict guards for child compilations ([ca24a28](https://github.com/ben-lau/deps-conflict-resolver/commit/ca24a285f7fec87c877e281995d77b451c7b6c87))
+
+
+### Performance
+
+* **core:** capture offline plans in one analysis pass ([0e05d56](https://github.com/ben-lau/deps-conflict-resolver/commit/0e05d56ff675eca84061e7e6c057f885ec0ba60b))
+* **core:** reuse physical lookups in analysis projection ([961a91e](https://github.com/ben-lau/deps-conflict-resolver/commit/961a91e330ed1a4aa93667e2953a394ba9663345))
+* **vite:** filter guarded build and optimizer requests ([8ea4a55](https://github.com/ben-lau/deps-conflict-resolver/commit/8ea4a55445d90473a706879dc9880c24c4051134))
+* **vite:** omit unused resolution hook for empty plans ([52533e1](https://github.com/ben-lau/deps-conflict-resolver/commit/52533e17a51dc51aa94f36ded0239644951df730))
+* **webpack:** avoid allocations for unrelated requests ([14fe2f8](https://github.com/ben-lau/deps-conflict-resolver/commit/14fe2f842d1094fe9ac8b5c2c0e10a7c8e8c513e))
+* **webpack:** fast-path unrelated module requests ([027871c](https://github.com/ben-lau/deps-conflict-resolver/commit/027871c27f48006ddf96c43e311964f0c56f05fe))
+
+
+### Code Refactoring
+
+* **core:** own watch inputs in one module ([e6acae3](https://github.com/ben-lau/deps-conflict-resolver/commit/e6acae3fa02d1563e05d82c0c11a42a173488a06))
+* **core:** publish dependency generations atomically ([5633244](https://github.com/ben-lau/deps-conflict-resolver/commit/56332445fe5f76e85b9bd90df8604e71effe8846))
+* **core:** remove name-based graph traversal ([a555205](https://github.com/ben-lau/deps-conflict-resolver/commit/a5552052f8462023a86e7fcd67f48e797d6d9187))
+* **core:** share physical scope matching ([bbfa44c](https://github.com/ben-lau/deps-conflict-resolver/commit/bbfa44c9fafd910c6787cd1d93909546e9cd78be))
+* retire preview plans and Vue source hints ([e4db1a0](https://github.com/ben-lau/deps-conflict-resolver/commit/e4db1a0eb01bee200034e6f77de0077616626d46))
+
 ## [1.6.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.2...v1.6.3) (2027-02-11)
 
 
