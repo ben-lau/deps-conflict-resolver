@@ -2,13 +2,14 @@ import type { Environment, Plugin } from 'vite';
 import type { Plugin as EsbuildPlugin } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import {
   getResolverBuild,
   type DepsConflictResolver,
   type ModuleRedirect,
 } from '../../core/resolver';
 import type { AliasPathMapping } from '../../types';
+import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
 import {
   isPathLikeRequest,
   isVirtualModuleRequest,
@@ -17,7 +18,7 @@ import {
 import { escapeRegex } from '../../utils/regex';
 
 // Bump when the optimizer's redirect policy changes.
-const OPTIMIZER_CACHE_VERSION = 3;
+const OPTIMIZER_CACHE_VERSION = 4;
 const bareRequestFilter = /^[^./]/;
 
 /** Use an optimized artifact's source as evidence only when Vite can identify it. */
@@ -27,6 +28,16 @@ export function peerProviderSource(id: string | undefined, environment?: Environ
   return optimizer.metadata.depInfoList.find(
     (dependency) => dependency.file === id || optimizer.getOptimizedDepId(dependency) === id,
   )?.src;
+}
+
+export function verifyResolvedAlias(
+  verify: VerifyPeerProvider | undefined,
+  id: string | undefined,
+  external: boolean,
+  environment?: Environment,
+): void {
+  // A bare external delegates file resolution to the runtime.
+  if (verify && id && (!external || isAbsolute(id))) verify(peerProviderSource(id, environment));
 }
 
 export interface OptimizerOptions {
@@ -134,8 +145,9 @@ function esbuildPlugin(
       build.onResolve({ filter }, (args) => {
         if (args.pluginData === resolvingRedirect) return null;
         const redirected = resolveOptimizerRequest(resolver, args.path, args.importer);
-        const verify = getResolverBuild(resolver).peerProviderCheck(args.path, args.importer);
-        if (!redirected?.target && !verify) return null;
+        const verifyPeer = getResolverBuild(resolver).peerProviderCheck(args.path, args.importer);
+        const verifyAlias = redirected?.verify;
+        if (!redirected?.target && !verifyPeer) return null;
         const target = redirected?.target ?? args.path;
         const resolveDir =
           redirected?.source === 'alias' ? projectRoot : args.resolveDir || dirname(args.importer);
@@ -147,16 +159,18 @@ function esbuildPlugin(
             importer: args.importer,
             pluginData: resolvingRedirect,
           });
-          return verify
+          return verifyPeer || verifyAlias
             ? resolution.then((result) => {
-                verify(result.path, result.external);
+                verifyResolvedAlias(verifyAlias, result.path, result.external);
+                verifyPeer?.(result.path, result.external);
                 return result;
               })
             : resolution;
         }
         try {
           const path = createRequire(join(resolveDir, 'package.json')).resolve(target);
-          verify?.(path);
+          verifyAlias?.(path);
+          verifyPeer?.(path);
           return { path };
         } catch (error) {
           return {
@@ -207,7 +221,9 @@ function rolldownPlugin(
           ...resolveOptions,
           skipSelf: true,
         }).then((resolved) => {
-          verifyPeer?.(resolved?.id, Boolean(resolved?.external));
+          const external = Boolean(resolved?.external);
+          verifyResolvedAlias(redirected?.verify, resolved?.id, external);
+          verifyPeer?.(resolved?.id, external);
           if (!resolved && redirected)
             throw new Error('Cannot resolve active redirect: ' + redirected.target);
           return resolved;
@@ -237,7 +253,14 @@ export function createOptimizerOptions(
   const include = [...new Set(mappings.map((mapping) => mapping.aliasName))];
   // Vite hashes optimizer plugin names across esbuild and Rolldown releases.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([OPTIMIZER_CACHE_VERSION, resolver.getResolutionFingerprint(), hookKey]))
+    .update(
+      JSON.stringify([
+        OPTIMIZER_CACHE_VERSION,
+        resolver.getResolutionFingerprint(),
+        resolver.getOptions().strict,
+        hookKey,
+      ]),
+    )
     .digest('hex');
   const filter = filterRequests
     ? (aliasRequestFilter(mappings, getResolverBuild(resolver).peerProviderRequests()) ??

@@ -10,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -48,6 +49,26 @@ async function hookVersion(bundle, pass) {
   return (await import(pathToFileURL(bundle.optimized.legacy.file).href + '?' + pass))
     .runtimeVersion;
 }
+async function readClientAlias(server, entryUrl) {
+  const transformed = await server.transformRequest(entryUrl);
+  const optimizedUrl = transformed?.code.match(/"([^"\n]+\/deps\/vue2\.js\?v=[^"\n]+)"/)?.[1];
+  assert(optimizedUrl, `Missing optimized vue2 in ${entryUrl}`);
+  await server.transformRequest(optimizedUrl);
+  const file = pathToFileURL(join(server.config.cacheDir, 'deps/vue2.js')).href;
+  return (await import(file + optimizedUrl.slice(optimizedUrl.indexOf('?v=')))).default.version;
+}
+function readDevCache(server, mark) {
+  return ['deps', 'deps_ssr'].map((directory) => {
+    const file = join(server.config.cacheDir, directory, '_metadata.json');
+    if (mark) utimesSync(file, mark, mark);
+    const { hash, optimized } = JSON.parse(readFileSync(file, 'utf8'));
+    return {
+      hash,
+      source: resolve(dirname(file), optimized.vue2.src),
+      mtime: statSync(file).mtimeMs,
+    };
+  });
+}
 function scheduleEdit(change, reject) {
   return setTimeout(() => {
     try {
@@ -79,19 +100,24 @@ try {
   const vue2Manifest = repositoryRequire.resolve('vue2/package.json');
   const hostVersion = JSON.parse(readFileSync(vue3Manifest, 'utf8')).version;
   const legacyVersion = JSON.parse(readFileSync(vue2Manifest, 'utf8')).version;
+  const aliasSlot = join(app, 'node_modules/vue2');
   json(join(app, 'package.json'), {
     name: 'compat-app',
     type: 'module',
     dependencies: { legacy: '1.0.0', vue: hostVersion, vue2: 'npm:vue@' + legacyVersion },
   });
   link(dirname(vue3Manifest), join(app, 'node_modules/vue'));
-  link(dirname(vue2Manifest), join(app, 'node_modules/vue2'));
+  link(dirname(vue2Manifest), aliasSlot);
   const legacyDirectory = join(app, 'node_modules/legacy');
   json(join(legacyDirectory, 'package.json'), {
     name: 'legacy',
     version: '1.0.0',
     type: 'module',
-    exports: './index.js',
+    exports: {
+      '.': './index.js',
+      './feature-esm': './feature-esm.js',
+      './feature-cjs': './feature-cjs.cjs',
+    },
     peerDependencies: { vue: '^2.0.0' },
   });
   writeFileSync(
@@ -143,6 +169,36 @@ try {
   assert.equal(legacy.runtimeVersion, legacyVersion);
   assert.equal(host.version, hostVersion);
   assert.equal((await vite.optimizeDeps(await optimizerConfig(), false)).hash, metadata.hash);
+
+  const remappedOptions = {
+    cacheDir: join(app, 'cache-remapped-alias'),
+    optimizeDeps: {
+      include: ['legacy', 'vue'],
+      noDiscovery: true,
+      ...(optimizer === 'esbuild' && { esbuildOptions: { logLevel: 'silent' } }),
+    },
+    resolve: { alias: { vue2: 'vue' } },
+  };
+  const unchecked = await vite.optimizeDeps(
+    await optimizerConfig({ strict: false }, remappedOptions),
+    true,
+  );
+  assert.equal(await hookVersion(unchecked, 'remapped'), hostVersion);
+  if (strict) {
+    const remapped = await optimizerConfig(undefined, remappedOptions);
+    await assert.rejects(vite.optimizeDeps(remapped, false), (error) => {
+      assert.match(error.message, /Request "vue".*legacy.*was redirected to "vue2"/);
+      assert(error.message.includes(`Expected vue@${legacyVersion} at ${dirname(vue2Manifest)}`));
+      assert(error.message.includes(`resolved to vue@${hostVersion} at ${dirname(vue3Manifest)}`));
+      return true;
+    });
+  }
+  const explicit = await vite.optimizeDeps(
+    await optimizerConfig({ hooks: { beforeResolve: customHook('vue2') } }, remappedOptions),
+    false,
+  );
+  assert.equal(await hookVersion(explicit, 'explicit'), hostVersion);
+
   const changed = await vite.optimizeDeps(
     await optimizerConfig({ excludeRedirects: { vue: ['legacy'] } }),
     false,
@@ -243,6 +299,138 @@ try {
   const aliased = await import(pathToFileURL(join(aliasOutput, 'entry.mjs')).href);
   assert.equal(aliased.hostVersion, 'host-alias');
   assert.equal(aliased.runtimeVersion, legacyVersion);
+
+  const alternateRuntime = join(realpathSync(app), 'node_modules/vue2-shadow');
+  json(join(alternateRuntime, 'package.json'), {
+    name: 'vue',
+    version: legacyVersion,
+    type: 'module',
+    exports: {
+      '.': './index.js',
+      './feature': { import: './import.js', require: './require.cjs' },
+    },
+  });
+  writeFileSync(join(alternateRuntime, 'index.js'), 'export default { version: "alternate" };');
+  writeFileSync(join(alternateRuntime, 'import.js'), 'export const feature = "import branch";');
+  writeFileSync(join(alternateRuntime, 'require.cjs'), 'exports.feature = "require branch";');
+  writeFileSync(join(legacyDirectory, 'feature-esm.js'), 'export { feature } from "vue/feature";');
+  writeFileSync(
+    join(legacyDirectory, 'feature-cjs.cjs'),
+    'exports.feature = require("vue/feature").feature;',
+  );
+  writeFileSync(join(app, 'direct-alias.mjs'), 'export { default } from "vue2";');
+
+  const servesOptimizerMetadata = Number.parseInt(vite.version, 10) >= 6;
+  // Keep legacy unbundled so its redirect is resolved against the optimizer
+  // metadata while Vite serves client and SSR modules.
+  const devOptimizer = (force, remap = false) => {
+    const optimizeDeps = {
+      include: remap ? ['vue', 'vue2', 'vue2-shadow'] : ['vue', 'vue2'],
+      exclude: ['legacy'],
+      noDiscovery: true,
+      force,
+    };
+    return vite.createServer({
+      root: realpathSync(app),
+      cacheDir: join(app, remap ? 'cache-serve-remapped' : 'cache-serve-source'),
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, hmr: false },
+      plugins: [plugin()],
+      resolve: { alias: remap ? { vue2: 'vue2-shadow' } : undefined },
+      optimizeDeps,
+      ssr: {
+        noExternal: remap ? ['legacy', 'vue', 'vue2-shadow'] : ['legacy', 'vue'],
+        optimizeDeps: { ...optimizeDeps },
+      },
+    });
+  };
+  const legacyUrl = '/node_modules/legacy/index.js';
+  const cacheTime = new Date('2020-01-01T00:00:00Z');
+
+  let warmCache;
+  if (servesOptimizerMetadata) {
+    for (const force of [true, false]) {
+      const server = await devOptimizer(force);
+      try {
+        assert.equal(await readClientAlias(server, legacyUrl), legacyVersion);
+        // SSR also uses the same optimized alias when it is imported from the host.
+        const ssr = await server.ssrLoadModule('/entry.js');
+        assert.equal(ssr.runtimeVersion, legacyVersion);
+        assert.equal(ssr.shared, true);
+        const current = readDevCache(server, force ? cacheTime : undefined);
+        for (const { source } of current)
+          assert.equal(dirname(dirname(source)), dirname(vue2Manifest));
+        if (warmCache) assert.deepEqual(current, warmCache);
+        warmCache = current;
+      } finally {
+        await server.close();
+      }
+    }
+
+    let remappedCache;
+    for (const force of [true, false]) {
+      const server = await devOptimizer(force, true);
+      try {
+        assert.equal(await readClientAlias(server, '/direct-alias.mjs'), 'alternate');
+        assert.equal(
+          (await server.ssrLoadModule('/direct-alias.mjs')).default.version,
+          'alternate',
+        );
+        const current = readDevCache(server, force ? cacheTime : undefined);
+        for (const { source } of current) assert.equal(dirname(source), alternateRuntime);
+        if (remappedCache) assert.deepEqual(current, remappedCache);
+        remappedCache = current;
+        if (strict) {
+          const mismatch = (error) => {
+            assert.match(error.message, /PEER_PROVIDER_MISMATCH.*was redirected to "vue2"/);
+            assert(
+              error.message.includes(`Expected vue@${legacyVersion} at ${dirname(vue2Manifest)}`),
+            );
+            assert(
+              error.message.includes(`resolved to vue@${legacyVersion} at ${alternateRuntime}`),
+            );
+            return true;
+          };
+          await assert.rejects(server.transformRequest(legacyUrl), mismatch);
+          await assert.rejects(server.ssrLoadModule('/entry.js'), mismatch);
+        }
+      } finally {
+        await server.close();
+      }
+    }
+  }
+
+  rmSync(aliasSlot);
+  link(alternateRuntime, aliasSlot);
+  try {
+    if (servesOptimizerMetadata) {
+      const server = await devOptimizer(false);
+      try {
+        assert.equal(await readClientAlias(server, legacyUrl), 'alternate');
+        assert.equal((await server.ssrLoadModule('/entry.js')).runtimeVersion, 'alternate');
+        readDevCache(server).forEach(({ hash, source }, index) => {
+          assert.notEqual(hash, warmCache[index].hash);
+          assert.equal(dirname(source), alternateRuntime);
+        });
+      } finally {
+        await server.close();
+      }
+    }
+
+    const featureSettings = await optimizerConfig(undefined, {
+      cacheDir: join(app, 'cache-conditional-exports'),
+      optimizeDeps: { include: ['legacy/feature-esm', 'legacy/feature-cjs'], noDiscovery: true },
+    });
+    const { optimized } = await vite.optimizeDeps(featureSettings, true);
+    const esm = await import(pathToFileURL(optimized['legacy/feature-esm'].file).href);
+    const cjs = await import(pathToFileURL(optimized['legacy/feature-cjs'].file).href);
+    assert.equal(esm.feature, 'import branch');
+    assert.equal(cjs.feature ?? cjs.default?.feature, 'require branch');
+  } finally {
+    rmSync(aliasSlot);
+    link(dirname(vue2Manifest), aliasSlot);
+  }
 
   await vite.build({
     root: app,

@@ -22,6 +22,7 @@ import {
   aliasRequestFilter,
   createOptimizerOptions,
   peerProviderSource,
+  verifyResolvedAlias,
   type SsrExternalPolicy,
 } from './optimizer';
 import { createSsrExternalPolicy } from './ssr-external';
@@ -29,7 +30,7 @@ import { planSsrPolicy, readSsrSettings, type SsrPolicy } from './ssr-policy';
 import { InstalledProviderWatch } from './installed-provider-watch';
 import { escapeRegex } from '../../utils/regex';
 import { isPathLikeRequest, isVirtualModuleRequest } from '../../utils/module-request';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const logger = createLogger('vite-plugin');
 const VITE_LOG_LEVELS = {
@@ -679,7 +680,9 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         const build = getResolverBuild(resolver);
         const redirect = build.redirect(source, importer);
         const verifyPeer = build.peerProviderCheck(source, importer);
-        const verifyAlias = configured?.command === 'build' ? redirect?.verify : undefined;
+        // Vite 4–5 only expose the selected source inside the optimizer hooks.
+        const verifyAlias =
+          viteMajor >= 6 || configured?.command === 'build' ? redirect?.verify : undefined;
         const resolved = redirect?.target;
         if (!resolved && !verifyPeer) return null;
         if (resolved && options.debug && (configured?.logLevel ?? 'info') === 'info') {
@@ -704,8 +707,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             const file = commonjs?.resolved?.id;
             const id = typeof file === 'string' ? file : result?.id;
             const external = Boolean(result?.external);
-            // A bare external ID delegates file resolution to the runtime.
-            if (verifyAlias && id !== undefined && (!external || isAbsolute(id))) verifyAlias(id);
+            verifyResolvedAlias(verifyAlias, id, external, this.environment);
             verifyPeer?.(peerProviderSource(id, this.environment), external);
           }
           if (!result && resolved) throw new Error('Cannot resolve active alias: ' + resolved);

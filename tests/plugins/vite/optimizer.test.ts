@@ -177,7 +177,7 @@ describe('optimizer adapters', () => {
       | ((args: OnResolveArgs) => OnResolveResult | null | Promise<OnResolveResult | null>)
       | undefined;
     const result = {
-      path: '/external/vue.js',
+      path: join(root, 'node_modules/vue2/index.js'),
       external: true,
       namespace: 'custom',
       suffix: '?x',
@@ -220,7 +220,7 @@ describe('optimizer adapters', () => {
     if (!resolveId || typeof resolveId === 'function') throw new Error('Expected a filtered hook');
     const hook = resolveId.handler;
     expect(resolveId.filter).toEqual({ id: expect.any(RegExp) });
-    const result = { id: '/external/vue.js', external: true };
+    const result = { id: join(root, 'node_modules/vue2/index.js'), external: true };
     const resolve = vi.fn().mockResolvedValue(result);
     const context = { resolve } as unknown as ThisParameterType<typeof hook>;
     const optionsForImport = { isEntry: false, attributes: {}, custom: undefined };
