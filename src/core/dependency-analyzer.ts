@@ -98,21 +98,14 @@ function commonVersionIndices(left: Set<number>, right: Set<number>): Set<number
 interface ExistingAliasMatch {
   name: string;
   version: string;
-  isWorkspaceAlias?: boolean;
   /** 已安装 alias 的实际包目录；同名 alias 可能来自不同 scope */
-  installedPath?: string;
-  /** 无法取得路径时保留声明来源，避免 local/workspace alias 被错误合并 */
+  installedPath: string;
   scope: 'local' | 'workspace';
 }
 
 interface AliasInventory {
   observed: ExistingAliasMatch[];
   visible: ExistingAliasMatch[];
-}
-
-interface ReusedAliasGroup {
-  alias: ExistingAliasMatch;
-  requests: DependencyPath[];
 }
 
 interface AliasGroup {
@@ -149,10 +142,8 @@ type PruneIncompatibleBranch = (
 
 export class DependencyAnalyzer {
   private options: ResolvedOptions;
-  /** 主项目声明的依赖（解析后的版本，catalog: 等协议已转换） */
+  /** 主项目声明的依赖及其原始版本规格 */
   private declaredDeps: Record<string, string>;
-  /** 主项目声明的原始依赖（未解析，保留 catalog: 等协议） */
-  private rawDeclaredDeps: Record<string, string>;
   /** 分析结果：存储有 peer 依赖的包信息 */
   private analyzedDependencies: Map<string, DependencyInfo> = new Map();
   /**
@@ -187,14 +178,11 @@ export class DependencyAnalyzer {
   ) {
     this.options = options;
     this.registryClient = registryClient;
-    this.rawDeclaredDeps = {
+    this.declaredDeps = {
       ...mainPackageJson.dependencies,
       ...mainPackageJson.devDependencies,
       ...mainPackageJson.optionalDependencies,
     };
-    // 初始时 declaredDeps 与 rawDeclaredDeps 相同，后续会在 analyze 中解析 catalog 协议
-    this.declaredDeps = { ...this.rawDeclaredDeps };
-
     // 初始化 workspace 检测器
     this.workspaceDetector = createWorkspaceDetector(options.projectRoot, this.watchFiles);
 
@@ -293,37 +281,6 @@ export class DependencyAnalyzer {
   }
 
   /**
-   * 解析所有 catalog: 协议的依赖版本
-   * 将 catalog:xxx 转换为实际的版本范围
-   */
-  private resolveCatalogDependencies(): void {
-    for (const [pkgName, versionSpec] of Object.entries(this.rawDeclaredDeps)) {
-      if (typeof versionSpec !== 'string') continue;
-
-      // 检查是否是 catalog 协议
-      if (versionSpec.startsWith('catalog:')) {
-        const resolved = this.workspaceDetector.resolveVersionSpec(pkgName, versionSpec);
-        if (resolved) {
-          this.declaredDeps[pkgName] = resolved;
-          logger.debug(`Resolved catalog dependency: ${pkgName} "${versionSpec}" -> "${resolved}"`);
-        } else {
-          logger.warn(`Failed to resolve catalog dependency: ${pkgName}@${versionSpec}`);
-        }
-      }
-      // 检查是否是 workspace 协议
-      else if (versionSpec.startsWith('workspace:')) {
-        const resolved = this.workspaceDetector.resolveVersionSpec(pkgName, versionSpec);
-        if (resolved) {
-          this.declaredDeps[pkgName] = resolved;
-          logger.debug(
-            `Resolved workspace dependency: ${pkgName} "${versionSpec}" -> "${resolved}"`,
-          );
-        }
-      }
-    }
-  }
-
-  /**
    * 分析依赖并找出冲突
    */
   async analyze(options?: {
@@ -342,10 +299,7 @@ export class DependencyAnalyzer {
     }
 
     try {
-      // 0. 解析 catalog: 协议的依赖版本
-      this.resolveCatalogDependencies();
-
-      // 0.1 预加载 workspaceRoot 的声明依赖（用于后续“已声明”判断合并）
+      // 预加载 workspaceRoot 的声明依赖（用于后续“已声明”判断合并）
       this.ensureWorkspaceRootDeclaredDepsLoaded();
       const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
       if (workspaceRoot) {
@@ -438,7 +392,6 @@ export class DependencyAnalyzer {
       this.aliasInventory.clear();
       this.workspaceAliasesCache.clear();
       this.workspaceRootDeclaredDeps = {};
-      this.rawDeclaredDeps = {};
       this.declaredDeps = {};
       this.inheritedMismatchesByAlias.clear();
       this.peerAliasRequests.clear();
@@ -906,6 +859,7 @@ export class DependencyAnalyzer {
         this.options,
         this.registryClient,
         createConsumerPeerLookup(candidate, this.options, conflicts),
+        this.workspaceDetector,
         this.watchFiles,
       );
     let links = await link(plans);
@@ -1269,7 +1223,7 @@ export class DependencyAnalyzer {
     if (localAliases && localAliases.length > 0) {
       logger.info(`  Found ${localAliases.length} local alias(es) for ${packageName}:`);
       for (const name of localAliases) {
-        logger.info(`    - ${name}: ${this.rawDeclaredDeps[name]}`);
+        logger.info(`    - ${name}: ${this.declaredDeps[name]}`);
       }
     }
 
@@ -1293,10 +1247,7 @@ export class DependencyAnalyzer {
 
     for (const [aliasName, aliases] of installedAliasesByName) {
       const identities = new Set(
-        aliases.map(
-          (alias) =>
-            `${alias.installedPath ? canonicalPath(alias.installedPath) : alias.scope}\0${alias.version}`,
-        ),
+        aliases.map((alias) => `${canonicalPath(alias.installedPath)}\0${alias.version}`),
       );
       if (identities.size < 2) continue;
 
@@ -1313,7 +1264,7 @@ export class DependencyAnalyzer {
           packageName,
           aliasName,
           candidates: aliases.map((alias) => ({
-            installedPath: alias.installedPath ?? null,
+            installedPath: alias.installedPath,
             scope: alias.scope,
             version: alias.version,
           })),
@@ -1323,7 +1274,7 @@ export class DependencyAnalyzer {
     }
 
     // An existing alias must satisfy every request from the physical importer.
-    const reusedAliasGroups = new Map<string, ReusedAliasGroup>();
+    const reusedAliasGroups = new Map<ExistingAliasMatch, DependencyPath[]>();
     const unresolvedGroups: DependencyPath[][] = [];
     for (const requests of groupRequestsByImporter(aliasRequests)) {
       const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
@@ -1358,68 +1309,20 @@ export class DependencyAnalyzer {
       }
 
       usedAliasNames.add(existingAlias.name);
-      const aliasIdentity = `${existingAlias.name}\0${existingAlias.installedPath ? canonicalPath(existingAlias.installedPath) : existingAlias.scope}\0${existingAlias.version}`;
-      const reusedGroup = reusedAliasGroups.get(aliasIdentity);
-      if (reusedGroup) {
-        reusedGroup.requests.push(...requests);
-      } else {
-        reusedAliasGroups.set(aliasIdentity, {
-          alias: existingAlias,
-          requests: [...requests],
-        });
-      }
-    }
-
-    // AliasManager and the bundler plugins address aliases by name only. Never
-    // emit duplicate names when the same alias resolves to different paths or
-    // versions, because the last rule would silently win at runtime.
-    const reusedGroupsByAliasName = new Map<string, ReusedAliasGroup[]>();
-    for (const reusedGroup of reusedAliasGroups.values()) {
-      const groups = reusedGroupsByAliasName.get(reusedGroup.alias.name);
-      if (groups) {
-        groups.push(reusedGroup);
-      } else {
-        reusedGroupsByAliasName.set(reusedGroup.alias.name, [reusedGroup]);
-      }
-    }
-
-    for (const [aliasName, groups] of reusedGroupsByAliasName) {
-      if (groups.length < 2) continue;
-
-      this.diagnostics.push({
-        code: 'AMBIGUOUS_ALIAS_SCOPE',
-        severity: 'error',
-        packageName,
-        aliases: [aliasName],
-        message: 'Alias resolves to multiple installed identities: ' + aliasName,
-      });
-      logger.warn(
-        `Alias reuse skipped: ${JSON.stringify({
-          code: 'AMBIGUOUS_ALIAS_SCOPE',
-          packageName,
-          aliasName,
-          candidates: groups.map(({ alias, requests }) => ({
-            installedPath: alias.installedPath ?? null,
-            scope: alias.scope,
-            version: alias.version,
-            requesters: requests.map((request) => request.path.join('>')),
-          })),
-        })}`,
-      );
-      return [];
+      const group = reusedAliasGroups.get(existingAlias);
+      if (group) group.push(...requests);
+      else reusedAliasGroups.set(existingAlias, [...requests]);
     }
 
     const plannedGroups: AliasGroup[] = [];
 
-    for (const reusedGroup of reusedAliasGroups.values()) {
-      logger.info(
-        `    Reusing ${reusedGroup.alias.scope} alias: ${reusedGroup.alias.name}@${reusedGroup.alias.version}`,
-      );
+    for (const [alias, requests] of reusedAliasGroups) {
+      logger.info(`    Reusing ${alias.scope} alias: ${alias.name}@${alias.version}`);
       plannedGroups.push({
-        aliasName: reusedGroup.alias.name,
-        version: reusedGroup.alias.version,
+        aliasName: alias.name,
+        version: alias.version,
         installSpec: '', // 不需要安装
-        requests: reusedGroup.requests,
+        requests,
       });
     }
 
@@ -1790,13 +1693,13 @@ export class DependencyAnalyzer {
 
   /**
    * Keep identities observed in both declaration scopes for ambiguity checks.
-   * Only the installation visible from the host can be reused for redirects.
+   * Reuse checks use one host-visible candidate per alias name.
    */
   private getAliasInventory(packageName: string): AliasInventory {
     const cached = this.aliasInventory.get(packageName);
     if (cached) return cached;
     const observed: ExistingAliasMatch[] = [];
-    const visible: ExistingAliasMatch[] = [];
+    const visibleByName = new Map<string, ExistingAliasMatch>();
 
     for (const aliasName of this.existingAliasesMap.get(packageName) ?? []) {
       const { packagePath, pkgJson } = this.resolvePackageJson(aliasName, this.options.projectRoot);
@@ -1808,10 +1711,9 @@ export class DependencyAnalyzer {
         scope: 'local',
       };
       observed.push(match);
-      visible.push(match);
+      visibleByName.set(aliasName, match);
     }
 
-    const localNames = new Set(visible.map(({ name }) => name));
     const host = this.options.projectRoot;
     const workspaceRoot = this.workspaceDetector.getWorkspaceRoot();
     for (const { aliasName } of this.findWorkspaceAliasesForPackage(packageName)) {
@@ -1829,7 +1731,6 @@ export class DependencyAnalyzer {
               name: aliasName,
               version: pkgJson.version,
               installedPath: packagePath,
-              isWorkspaceAlias: true,
               scope: 'workspace',
             }
           : null;
@@ -1838,10 +1739,10 @@ export class DependencyAnalyzer {
       );
       if (declared) observed.push(declared);
       const reusable = asMatch(hostAssignment);
-      if (reusable && !localNames.has(aliasName)) visible.push(reusable);
+      if (reusable && !visibleByName.has(aliasName)) visibleByName.set(aliasName, reusable);
     }
 
-    visible.sort((a, b) =>
+    const visible = [...visibleByName.values()].sort((a, b) =>
       a.scope === b.scope
         ? compare(b.version, a.version) || a.name.localeCompare(b.name)
         : a.scope.localeCompare(b.scope),
@@ -1882,7 +1783,6 @@ export class DependencyAnalyzer {
     consumers: readonly DependencyPath[],
     peerRedirects?: PeerRedirects,
   ): PeerCompatibility {
-    if (!candidate.installedPath) return 'unresolved';
     const manifest = readPackageJsonCached(candidate.installedPath);
     return manifest
       ? this.checkPeerCompatibility(
@@ -2049,7 +1949,6 @@ export class DependencyAnalyzer {
     this.ensureWorkspaceRootDeclaredDepsLoaded();
 
     return new Set([
-      ...Object.keys(this.rawDeclaredDeps),
       ...Object.keys(this.declaredDeps),
       ...Object.keys(this.workspaceRootDeclaredDeps),
     ]);
