@@ -64,14 +64,20 @@ export class InstalledProviderWatch {
     if (polling) this.interval = this.fallbackInterval;
   }
 
-  update(files: Iterable<string>): string | undefined {
+  update(files: Iterable<string>, observedPaths?: ReadonlyMap<string, string>): string | undefined {
     const previous = this.slots;
+    const physicalPaths = observedPaths && new Set(observedPaths.values());
     this.slots = new Map();
     for (const file of files) {
       if (basename(file) !== 'package.json') continue;
       const slot = resolve(dirname(file));
+      const wasWatched = previous.has(slot);
+      // The current preparation already verified physical paths. Re-read links
+      // and keep watching their slots if they become ordinary directories.
+      if (!wasWatched && physicalPaths?.has(slot) && (observedPaths?.get(slot) ?? slot) === slot)
+        continue;
       const target = targetOf(slot);
-      if ((!target || target === slot) && !previous.has(slot)) continue;
+      if ((!target || target === slot) && !wasWatched) continue;
       this.slots.set(slot, target);
     }
     if (this.slots.size > 0 && !this.marker) {

@@ -606,6 +606,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         return;
       }
       const session = watch;
+      let observedPaths: ReadonlyMap<string, string> | undefined;
       try {
         if (!session.refreshing) {
           const { first, modified, removed } = session;
@@ -625,7 +626,8 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         await session.refreshing;
         const fingerprint = active.getResolutionFingerprint();
         const previous = session.environments.get(environment);
-        const packages = build.snapshot().packageLookups?.paths;
+        const { packageLookups, observedPackagePaths } = build.snapshot();
+        const packages = packageLookups?.paths;
         const configuredPaths = configuredLookups?.paths;
         const nativePaths =
           viteMajor >= 8 ? (previous?.nativePaths ?? new Map(configuredPaths)) : undefined;
@@ -672,6 +674,8 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             build.peerProviderRequests(),
           );
         if (resolverOptions.strict) verifyBuild.set(environment, build.guardGeneration());
+        // The recovery path in finally must probe when preparation did not succeed.
+        if (fingerprint) observedPaths = observedPackagePaths;
       } finally {
         const { analysis, watchFiles } = build.snapshot();
         session.files = new Set(watchFiles?.existing ?? analysis?.watchFiles ?? []);
@@ -696,7 +700,10 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             });
             session.providers.set(environment, providers);
           }
-          const marker = providers.update([...session.files, ...(watchFiles?.missing ?? [])]);
+          const marker = providers.update(
+            [...session.files, ...(watchFiles?.missing ?? [])],
+            observedPaths,
+          );
           if (marker) this.addWatchFile(marker);
         }
       }

@@ -195,18 +195,32 @@ describe('Vite final configuration', () => {
       }
       const watcher = await compile();
       if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
+      let edit: ReturnType<typeof setTimeout> | undefined;
       try {
         await new Promise<void>((resolve, reject) => {
           watcher.on('event', (event) => {
-            if (event.code === 'ERROR') reject(event.error);
-            if (event.code === 'END') resolve();
+            if (event.code === 'ERROR') return reject(event.error);
+            if (event.code !== 'END') return;
+            if (mode === 'unchanged watch' && !edit) {
+              edit = setTimeout(
+                () =>
+                  writeFileSync(
+                    join(root, 'entry.js'),
+                    'export { version } from "legacy"; export const rebuilt = true;',
+                  ),
+                200,
+              );
+              return;
+            }
+            resolve();
           });
         });
-        expect(createRequire(import.meta.url)(output).version).toBe(
-          changed ? 'new-entry:2.7.16' : '2.7.16',
-        );
+        const bundle = createRequire(import.meta.url)(output);
+        expect(bundle.version).toBe(changed ? 'new-entry:2.7.16' : '2.7.16');
+        if (mode === 'unchanged watch') expect(bundle.rebuilt).toBe(true);
         expect(analyze).toHaveBeenCalledTimes(mode === 'watch' ? 2 : 1);
       } finally {
+        clearTimeout(edit);
         await watcher.close();
       }
     },
