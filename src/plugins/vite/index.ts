@@ -1,7 +1,11 @@
 import type { Alias, Plugin, SSROptions, UserConfig, ResolvedConfig } from 'vite';
 import { randomUUID } from 'node:crypto';
 import type { PluginConfig, PluginHooks, AliasPathMapping } from '../../types/index';
-import { DepsConflictResolver, getResolverBuild } from '../../core/resolver';
+import {
+  assertSupportedOptions,
+  DepsConflictResolver,
+  getResolverBuild,
+} from '../../core/resolver';
 import {
   changedPackageLookup,
   type PackageLookupChange,
@@ -204,6 +208,7 @@ function mergeOptimizer(
  * 创建 Vite 插件
  */
 export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plugin {
+  assertSupportedOptions(options);
   let resolver: DepsConflictResolver | null = null;
   let resolveSsrExternal: SsrExternalPolicy['resolve'] | undefined;
   let ssrExternalEnabled = false;
