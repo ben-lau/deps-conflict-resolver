@@ -14,6 +14,9 @@
 
 ## [1.7.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.3...v1.7.0) (2026-12-02)
 
+### Preview migration
+
+Replace the preview-only `preparedPlan: true` build option with `offline: true`. Use `prepare --strict` to install or update aliases before an offline build. Existing compatible aliases can be reused directly.
 
 ### Features
 
