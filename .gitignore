@@ -41,3 +41,7 @@ coverage/
 **/playwright-report
 **/test-results
 
+# Documentation
+site/.vitepress/cache/
+site/.vitepress/generated/
+.taste-skill/
