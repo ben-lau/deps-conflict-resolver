@@ -1,8 +1,6 @@
 import type {
-  AliasMapping,
   ResolvedOptions,
   AliasPathMapping,
-  AnalysisResult,
   ResolutionExplanation,
   ResolverDiagnostic,
 } from '../types/index';
@@ -16,6 +14,7 @@ import {
 } from '../utils/dependency-inputs';
 import { LruCache } from '../utils/lru-cache';
 import { requestPackageName } from '../utils/module-request';
+import type { PlannedAliasMapping } from './planning-types';
 import { ResolutionError } from './resolution-error';
 import { describeImporter, describeScope, normalizePath } from './scope-paths';
 import {
@@ -59,7 +58,7 @@ function isInstalledPackageDirectory(path: string): boolean {
  * to this generation and have bounded capacity.
  */
 export class AliasManager {
-  private aliasMappings: AliasMapping[] = [];
+  private aliasMappings: readonly PlannedAliasMapping[] = [];
   private scopes?: ScopeMatcher;
   private importerCache = new LruCache<string, ImporterInfo>({ maxEntries: 1000 });
   private pathCache = new LruCache<string, ResolvedPath>({ maxEntries: 5000 });
@@ -83,11 +82,9 @@ export class AliasManager {
     private fileSystemCache?: FileSystemCache,
   ) {}
 
-  initFromAnalysisResult(
-    result: Pick<AnalysisResult, 'aliasMappings'> & Partial<AnalysisResult>,
-  ): void {
+  initFromMappings(mappings: readonly PlannedAliasMapping[]): void {
     this.clear();
-    this.aliasMappings = result.aliasMappings;
+    this.aliasMappings = mappings;
     this.scopes = new ScopeMatcher(this.aliasMappings, this.options, (path) =>
       describeScope(path, this.pathCandidates(path).paths, this.fileSystemCache),
     );

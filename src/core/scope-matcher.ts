@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
-import type { AliasMapping, ResolutionExplanation, ResolvedOptions } from '../types';
+import type { ResolutionExplanation, ResolvedOptions } from '../types';
+import type { PlannedAliasMapping } from './planning-types';
 
 interface PackageInstance {
   name: string;
@@ -11,14 +12,13 @@ export interface PackageScope {
 }
 interface AliasRule {
   aliasName: string;
-  dependents: Set<string>;
+  includedPackages: Set<string>;
   excludedPackages: Set<string>;
-  pathScoped: boolean;
 }
 interface PathScopeEntry {
   rule: AliasRule;
   scope: PackageScope;
-  pruned?: boolean;
+  pruned: boolean;
 }
 interface RuleIndex {
   paths: Map<string, PathScopeEntry[]>;
@@ -59,20 +59,15 @@ export class ScopeMatcher {
   private readonly rulesMap = new Map<string, RuleIndex>();
 
   constructor(
-    mappings: readonly AliasMapping[],
+    mappings: readonly PlannedAliasMapping[],
     options: Pick<ResolvedOptions, 'includeRedirects' | 'excludeRedirects'>,
     expandScope: (path: string) => PackageScope[],
   ) {
     for (const mapping of mappings) {
-      const pathScoped = mapping.importerPaths !== undefined;
       const rule: AliasRule = {
         aliasName: mapping.aliasName,
-        pathScoped,
-        dependents: new Set([
-          ...(pathScoped ? [] : mapping.allDependents),
-          ...(options.includeRedirects[mapping.originalName] ?? []),
-        ]),
-        excludedPackages: new Set(options.excludeRedirects[mapping.originalName] ?? []),
+        includedPackages: new Set(options.includeRedirects[mapping.originalName]),
+        excludedPackages: new Set(options.excludeRedirects[mapping.originalName]),
       };
       let index = this.rulesMap.get(mapping.originalName);
       if (!index) {
@@ -82,9 +77,9 @@ export class ScopeMatcher {
       index.rules.push(rule);
       for (const [paths, pruned] of [
         [mapping.importerPaths, false],
-        [mapping.excludedImporterPaths, true],
+        [mapping.excludedImporterPaths ?? [], true],
       ] as const) {
-        for (const path of paths ?? []) {
+        for (const path of paths) {
           for (const scope of expandScope(path)) {
             const entries = index.paths.get(scope.path) ?? [];
             entries.push({ rule, scope, pruned });
@@ -152,7 +147,7 @@ export class ScopeMatcher {
       const prunedMatch = prunedMatches.get(rule);
       const included = info.instances.filter(
         (instance) =>
-          rule.dependents.has(instance.name) &&
+          rule.includedPackages.has(instance.name) &&
           (!prunedMatch || prunedMatch.scopes.some((scope) => isWithin(instance.path, scope.path))),
       );
       let match = matches.get(rule);
@@ -166,11 +161,9 @@ export class ScopeMatcher {
         info.instances.some(
           (instance) =>
             rule.excludedPackages.has(instance.name) &&
-            (!rule.pathScoped ||
-              match.scopes.some(
-                (scope) =>
-                  isWithin(instance.path, scope.path) || isWithin(scope.path, instance.path),
-              ) ||
+            (match.scopes.some(
+              (scope) => isWithin(instance.path, scope.path) || isWithin(scope.path, instance.path),
+            ) ||
               included.some(
                 (parent) =>
                   isWithin(instance.path, parent.path) || isWithin(parent.path, instance.path),

@@ -749,7 +749,7 @@ describe('DependencyAnalyzer offline alias reuse', () => {
       ).toBe(true);
 
       const aliasManager = new AliasManager(options);
-      aliasManager.initFromAnalysisResult(result);
+      aliasManager.initFromMappings(result.aliasMappings);
       expect(
         aliasManager.resolveModule({
           request: 'vue',
@@ -873,7 +873,7 @@ describe('DependencyAnalyzer offline alias reuse', () => {
       ).toBe(true);
 
       const aliasManager = new AliasManager(options);
-      aliasManager.initFromAnalysisResult(result);
+      aliasManager.initFromMappings(result.aliasMappings);
       expect(
         aliasManager.resolveModule({
           request: 'vue',
@@ -1390,7 +1390,7 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
       );
 
       const manager = new AliasManager(options);
-      manager.initFromAnalysisResult(result);
+      manager.initFromMappings(result.aliasMappings);
       expect(
         manager.resolveModule({
           request: 'vue',

@@ -70,6 +70,7 @@ import type {
   PhysicalPeerConflict,
   PhysicalPeerRequest,
   PlannedAliasMapping,
+  PlannedAnalysisResult,
 } from './planning-types';
 
 const logger = createLogger('dependency-analyzer');
@@ -299,7 +300,7 @@ export class DependencyAnalyzer {
     includeNameProjection?: boolean;
     metrics?: PreparationMetrics;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
-  }): Promise<AnalysisResult> {
+  }): Promise<PlannedAnalysisResult> {
     logger.debug('Starting dependency analysis...');
     this.watchFiles.clear();
     this.watchFiles.add(join(this.options.projectRoot, 'package.json'));
@@ -2046,7 +2047,7 @@ export class DependencyAnalyzer {
  */
 export function createDependencyAnalyzer(
   options: ResolvedOptions,
-  preparedAliases: readonly AliasMapping[] = [],
+  preparedAliases: readonly PlannedAliasMapping[] = [],
   registryClient?: RegistryClient,
 ): DependencyAnalyzer {
   const mainPackageJson = readPackageJsonCached(options.projectRoot);

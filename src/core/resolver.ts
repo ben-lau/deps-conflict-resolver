@@ -4,7 +4,6 @@ import type {
   AnalysisResult,
   PluginHooks,
   AliasPathMapping,
-  AliasMapping,
   ResolverDiagnostic,
   ResolutionExplanation,
   InstallReport,
@@ -33,6 +32,7 @@ import { createDependencyAnalyzer } from './dependency-analyzer';
 import { createAliasManager, AliasManager } from './alias-manager';
 import { createPackageInstaller, PackageInstaller } from './package-installer';
 import { NpmRegistryClient, type RegistryClient } from './registry-client';
+import type { PlannedAliasMapping, PlannedAnalysisResult } from './planning-types';
 import { ResolutionError } from './resolution-error';
 import {
   getProjectPreparation,
@@ -76,11 +76,11 @@ interface WatchCapture {
 }
 
 interface ResolutionDraft {
-  analysis: AnalysisResult | null;
+  analysis: PlannedAnalysisResult | null;
   packageLookups?: PackageLookups;
   peerProviderChecks?: readonly RequiredPeerProviderCheck[];
   matcher: AliasManager | null;
-  activeMappings: AliasMapping[];
+  activeMappings: PlannedAliasMapping[];
   installation: InstallReport | null;
   installDiagnostics: ResolverDiagnostic[];
 }
@@ -736,7 +736,7 @@ export class DepsConflictResolver {
     registryClient,
   }: {
     offline?: boolean;
-    preparedAliases?: readonly AliasMapping[];
+    preparedAliases?: readonly PlannedAliasMapping[];
     clearCache?: boolean;
     includeNameProjection?: boolean;
     registryClient?: RegistryClient;
@@ -985,7 +985,7 @@ export class DepsConflictResolver {
         [...mapping.usedBy].sort(),
         mapping.workspaceEntryNames ? [...mapping.workspaceEntryNames].sort() : null,
         [...mapping.allDependents].sort(),
-        mapping.importerPaths ? [...mapping.importerPaths].sort() : null,
+        [...mapping.importerPaths].sort(),
         mapping.excludedImporterPaths ? [...mapping.excludedImporterPaths].sort() : null,
         [...new Set(this.options.includeRedirects[mapping.originalName])].sort(),
         [...new Set(this.options.excludeRedirects[mapping.originalName])].sort(),
@@ -1149,9 +1149,9 @@ export class DepsConflictResolver {
   }
 
   private filterCompletedMappings(
-    aliasMappings: AliasMapping[],
+    aliasMappings: readonly PlannedAliasMapping[],
     { installed, reused, failed }: InstallReport,
-  ): AliasMapping[] {
+  ): PlannedAliasMapping[] {
     const failedAliases = new Set(failed);
     const successfulAliases = new Set([...installed, ...reused]);
     return aliasMappings.filter(
@@ -1165,7 +1165,7 @@ export class DepsConflictResolver {
    * result available for diagnostics.
    */
   private setActiveAliasMappings(
-    mappings: AliasMapping[],
+    mappings: readonly PlannedAliasMapping[],
     blockedAliasNames: Iterable<string> = [],
   ): void {
     if (!this.draft.analysis) {
@@ -1181,7 +1181,7 @@ export class DepsConflictResolver {
     }
 
     const activeMappings = mappings.map((mapping) => {
-      if (!mapping.importerPaths || inactiveAliasNames.size === 0) {
+      if (inactiveAliasNames.size === 0) {
         return mapping;
       }
 
@@ -1213,7 +1213,7 @@ export class DepsConflictResolver {
     if (!this.draft.matcher || this.draft.matcher === this.published?.rules.matcher) {
       this.draft.matcher = createAliasManager(this.options, this.fileSystemCache);
     }
-    this.draft.matcher.initFromAnalysisResult({ aliasMappings: activeMappings });
+    this.draft.matcher.initFromMappings(activeMappings);
   }
 
   /**

@@ -14,7 +14,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AliasManager } from '../../src/core/alias-manager';
-import type { AliasMapping, ResolvedOptions } from '../../src/types';
+import type { PlannedAliasMapping } from '../../src/core/planning-types';
+import type { ResolvedOptions } from '../../src/types';
 import { clearPackageJsonCache } from '../../src/utils/fs';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -34,7 +35,7 @@ function mapping(
   aliasName: string,
   importerPaths: string[],
   excludedImporterPaths?: string[],
-): AliasMapping {
+): PlannedAliasMapping {
   return {
     originalName: 'vue',
     aliasName,
@@ -59,14 +60,9 @@ describe('alias resolution across installation layouts', () => {
     return directory;
   }
 
-  function manager(mappings: AliasMapping[]): AliasManager {
+  function manager(mappings: PlannedAliasMapping[]): AliasManager {
     const instance = new AliasManager(options);
-    instance.initFromAnalysisResult({
-      analyzedDependencies: new Map(),
-      peerConflicts: [],
-      aliasMappings: mappings,
-      missingFirstLevelPeers: [],
-    });
+    instance.initFromMappings(mappings);
     return instance;
   }
 
@@ -384,12 +380,7 @@ describe('alias resolution across installation layouts', () => {
     const instance = manager([mapping('vue2', [legacy])]);
     const context = { request: 'vue', importer: join(legacy, 'index.js') };
     expect(instance.resolveModule(context)).toBe('vue2');
-    instance.initFromAnalysisResult({
-      analyzedDependencies: new Map(),
-      peerConflicts: [],
-      aliasMappings: [mapping('vue3', [legacy])],
-      missingFirstLevelPeers: [],
-    });
+    instance.initFromMappings([mapping('vue3', [legacy])]);
     expect(instance.resolveModule(context)).toBe('vue3');
     instance.clear();
     expect(instance.resolveModule(context)).toBeNull();

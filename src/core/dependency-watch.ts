@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, join } from 'node:path';
 import { LOCK_FILE_MAP } from '../constants';
-import type { AliasMapping, AnalysisResult } from '../types';
+import type { AliasMapping } from '../types';
 import {
   observeLockfile,
   observedLookupDirectory,
@@ -19,6 +19,7 @@ import {
 import { parseNpmAlias } from '../utils/version-spec';
 import { getProjectPreparation } from './project-preparation';
 import type { RequiredPeerProviderCheck } from './installed-peer-providers';
+import type { PlannedAnalysisResult } from './planning-types';
 
 export interface WatchChanges {
   modifiedFiles?: ReadonlySet<string>;
@@ -62,7 +63,7 @@ function watchFiles(
 }
 
 export interface AnalyzedProject {
-  result: AnalysisResult;
+  result: PlannedAnalysisResult;
   packageLookups?: PackageLookups;
   peerProviderChecks?: readonly RequiredPeerProviderCheck[];
 }
@@ -100,7 +101,7 @@ export class DependencyWatch {
   recordFiles(
     projectRoot: string,
     owner: string,
-    analysis: AnalysisResult | null,
+    analysis: PlannedAnalysisResult | null,
     entries: readonly string[],
     activeAliases: readonly AliasMapping[],
     failed: boolean,
@@ -155,7 +156,7 @@ export class DependencyWatch {
       peers.add(conflict.packageName);
       watchProvider(projectRoot, conflict.packageName);
       for (const request of conflict.requestedBy) {
-        if (request.packagePath) watchProvider(request.packagePath, conflict.packageName);
+        watchProvider(request.packagePath, conflict.packageName);
       }
     }
     // Rollup builds its Chokidar ignore patterns once. Include relevant
