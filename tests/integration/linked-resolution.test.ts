@@ -562,6 +562,41 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
     });
   });
 
+  it('uses one version for both requests to the same physical importer', async () => {
+    const app = fixture(false, '');
+    const modules = join(app, 'node_modules');
+    symlinkSync(realpathSync(join(modules, 'legacy')), join(modules, 'legacy-alt'), 'junction');
+    json(app, {
+      name: 'app',
+      dependencies: {
+        legacy: '1.0.0',
+        'legacy-alt': 'npm:legacy@1.0.0',
+        vue: '3.0.0',
+        vue2: 'npm:vue@2.7.16',
+        'vue-newer': 'npm:vue@2.7.17',
+      },
+    });
+    const newer = join(modules, 'vue-newer');
+    json(newer, { name: 'vue', version: '2.7.17', type: 'module', main: './index.js' });
+    writeFileSync(join(newer, 'index.js'), 'export const version = "2.7.17";');
+    writeFileSync(
+      join(app, 'entry.mjs'),
+      [
+        'import { version as first } from "legacy";',
+        'import { version as second } from "legacy-alt";',
+        'export const version = [first, second];',
+      ].join('\n'),
+    );
+    writeFileSync(join(app, 'entry.cjs'), 'module.exports = require("./entry.mjs").version;');
+
+    expect(
+      await bundle(app, tool, {
+        dependencies: ['legacy', 'legacy-alt'],
+        peerOverrides: { 'legacy-alt': { vue: '2.7.16 || ^3' } },
+      }),
+    ).toEqual(['2.7.16-import', '2.7.16-import']);
+  });
+
   it('applies explicit include and exclude names outside the physical scope', async () => {
     const app = fixture(false, '');
     for (const name of ['manual-entry', '@sample/blocked']) {

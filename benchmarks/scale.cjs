@@ -97,10 +97,13 @@ function measureResolutions(resolver, files, requests) {
 (async () => {
   try {
     const entry = path.join(root, 'core.cjs');
+    // Allow the same benchmark to compare checkouts that predate the planner.
+    const groupingEntry = fs.existsSync(path.join(sourceRoot, 'src/core/alias-version-planner.ts'))
+      ? "export {groupRangesByCompatibility} from './src/core/alias-version-planner';"
+      : "export {DependencyAnalyzer} from './src/core/dependency-analyzer';";
     esbuild.buildSync({
       stdin: {
-        contents:
-          "export {createResolver} from './src/core/resolver'; export {DependencyAnalyzer} from './src/core/dependency-analyzer';",
+        contents: "export {createResolver} from './src/core/resolver';" + groupingEntry,
         resolveDir: sourceRoot,
       },
       bundle: true,
@@ -114,7 +117,7 @@ function measureResolutions(resolver, files, requests) {
       path.join(root, 'node_modules'),
       'junction',
     );
-    const { createResolver, DependencyAnalyzer } = require(entry);
+    const { createResolver, groupRangesByCompatibility, DependencyAnalyzer } = require(entry);
     const semver = createRequire(path.join(sourceRoot, 'package.json'))('semver');
     const app = path.join(root, 'app');
     const consumer = path.join(app, 'node_modules/legacy');
@@ -196,9 +199,13 @@ function measureResolutions(resolver, files, requests) {
       { length: 600 },
       (_, i) => '2.' + Math.floor(i / 100) + '.' + (i % 100),
     );
+    let groupRanges = groupRangesByCompatibility;
+    if (!groupRanges) {
+      const analyzer = new DependencyAnalyzer(options, { name: 'benchmark' });
+      groupRanges = analyzer.groupRangesByCompatibility.bind(analyzer);
+    }
     const grouping = [];
     for (const count of [10, 50, 100, 200]) {
-      const analyzer = new DependencyAnalyzer(options, { name: 'benchmark' });
       const rangeRequests = Array.from({ length: count }, (_, i) => ({
         path: ['consumer-' + i],
         packagePath: path.join(app, 'node_modules', 'consumer-' + i),
@@ -213,7 +220,7 @@ function measureResolutions(resolver, files, requests) {
       const start = performance.now();
       let groups;
       try {
-        groups = analyzer.groupRangesByCompatibility(rangeRequests, versions);
+        groups = groupRanges(rangeRequests, versions);
       } finally {
         semver.satisfies = satisfies;
       }
