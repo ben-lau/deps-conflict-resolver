@@ -112,16 +112,3 @@ export interface WorkspaceAliasInfo {
    */
   isWorkspaceRoot: boolean;
 }
-
-/**
- * 支持的特殊版本协议
- */
-export type SpecialVersionProtocol =
-  | 'catalog' // catalog: 或 catalog:default
-  | 'catalog:*' // catalog:name (命名 catalog)
-  | 'workspace' // workspace:* | workspace:^ | workspace:~
-  | 'npm' // npm:package@version
-  | 'file' // file:./path
-  | 'link' // link:./path
-  | 'portal' // portal:./path (pnpm)
-  | 'normal'; // 普通版本号或范围

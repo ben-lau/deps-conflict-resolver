@@ -75,9 +75,7 @@ async function fetchPackageInfo(
         return {
           response: fetchedResponse,
           data: (await fetchedResponse.json()) as {
-            name: string;
             versions: Record<string, PackageJson>;
-            'dist-tags': Record<string, string>;
           },
         };
       },
@@ -93,7 +91,6 @@ async function fetchPackageInfo(
     }
 
     return {
-      name: data!.name,
       versions: Object.keys(data!.versions),
       // Installation metadata includes peer declarations. Retain only the
       // fields needed for planning, and only for identifiable manifests.
@@ -114,7 +111,6 @@ async function fetchPackageInfo(
             },
           ]),
       ),
-      distTags: data!['dist-tags'],
     };
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {

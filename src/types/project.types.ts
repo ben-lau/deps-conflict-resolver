@@ -3,11 +3,6 @@
  */
 export interface NpmPackageInfo {
   /**
-   * 包名
-   */
-  name: string;
-
-  /**
    * 所有版本列表
    */
   versions: string[];
@@ -16,11 +11,6 @@ export interface NpmPackageInfo {
    * 版本对应的包信息
    */
   versionDetails: Record<string, PackageJson>;
-
-  /**
-   * dist-tags（如 latest, next 等）
-   */
-  distTags: Record<string, string>;
 }
 
 /**
@@ -74,11 +64,6 @@ export interface PackageManagerDetectionResult {
    * 检测到的包管理器
    */
   packageManager: PackageManagerType;
-
-  /**
-   * 检测到的 registry（如果有）
-   */
-  registry?: string;
 
   /**
    * 检测来源

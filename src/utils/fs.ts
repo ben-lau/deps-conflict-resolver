@@ -184,23 +184,17 @@ export function findProjectRoot(startDir: string): string | null {
   return null;
 }
 
-/**
- * Locate an installed package directory for metadata inspection. Node supplies
- * lookup order; current filesystem links supply identity. Entry points and
- * exports remain the responsibility of the module/bundler resolver.
- */
-export function packageLookupPaths(baseDir: string): string[] | null {
-  return createRequire(pathToFileURL(join(baseDir, 'package.json'))).resolve.paths(
-    'deps-conflict-resolver/package.json',
-  );
-}
-
 /** Lexical manifest locations consulted while finding one installed package. */
 export interface PackageLookupTrace {
   manifest?: string;
   readonly missing: Map<string, string>;
 }
 
+/**
+ * Locate an installed package directory for metadata inspection. Node supplies
+ * lookup order; current filesystem links supply identity. Entry points and
+ * exports remain the responsibility of the module/bundler resolver.
+ */
 export function findPackagePath(
   packageName: string,
   baseDir: string,

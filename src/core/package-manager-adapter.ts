@@ -388,13 +388,6 @@ async function checkYarnRegistry(
   return undefined;
 }
 
-export function resolvePackageManagerCommand(
-  packageManager: PackageManagerType,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  return platform === 'win32' ? `${packageManager}.cmd` : packageManager;
-}
-
 export function resolvePackageManagerInvocation(
   packageManager: PackageManagerType,
   platform: NodeJS.Platform = process.platform,
@@ -402,7 +395,7 @@ export function resolvePackageManagerInvocation(
 ): PackageManagerInvocation {
   if (platform !== 'win32') {
     return {
-      command: resolvePackageManagerCommand(packageManager, platform),
+      command: packageManager,
       argsPrefix: [],
     };
   }

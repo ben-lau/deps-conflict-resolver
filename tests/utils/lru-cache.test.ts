@@ -33,9 +33,8 @@ describe('LruCache', () => {
   });
 
   it('should disable cache when maxEntries <= 0', () => {
-    cache.setMaxEntries(0);
-    cache.set('a', 1);
-    expect(cache.get('a')).toBeUndefined();
-    expect(cache.size).toBe(0);
+    const disabled = new LruCache<string, number>({ maxEntries: 0 });
+    disabled.set('a', 1);
+    expect(disabled.get('a')).toBeUndefined();
   });
 });
