@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import webpack from 'webpack';
-import { build, optimizeDeps, resolveConfig } from 'vite';
+import { build, normalizePath, optimizeDeps, resolveConfig } from 'vite';
 import { runCli } from '../../src/core/cli-runner';
 import vitePlugin from '../../src/plugins/vite';
 import { DepsConflictResolverWebpackPlugin } from '../../src/plugins/webpack';
@@ -272,9 +272,9 @@ it('rejects a manifestless directory shadowing a verified workspace alias in web
   expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
 });
 
-describe('webpack alias overrides', () => {
+describe.each(['webpack', 'vite'] as const)('%s alias overrides', (tool) => {
   const remapAlias = (app: string): string => {
-    const other = join(app, 'other-vue');
+    const other = join(app, 'node_modules/other-vue');
     json(other, { name: 'vue', version: '2.7.16' });
     const entry = join(other, 'index.cjs');
     writeFileSync(entry, 'exports.version = "other instance";');
@@ -284,12 +284,13 @@ describe('webpack alias overrides', () => {
   it('rejects a resolve.alias override to another copy of the same package and version', async () => {
     const app = fixture(true, '');
     const wrongEntry = remapAlias(app);
-    const compilation = bundle(app, 'webpack', {}, { vue2: wrongEntry });
+    const compilation = bundle(app, tool, {}, { vue2: wrongEntry });
 
     await expect(compilation).rejects.toThrow(
       /PEER_PROVIDER_MISMATCH.*"vue".*Expected vue@2\.7\.16.*resolved to vue@2\.7\.16/s,
     );
-    await expect(compilation).rejects.toThrow(join(app, '../packages/legacy/index.js'));
+    const importer = join(app, '../packages/legacy/index.js');
+    await expect(compilation).rejects.toThrow(tool === 'vite' ? normalizePath(importer) : importer);
     await expect(compilation).rejects.toThrow(join(app, 'node_modules/vue2'));
     await expect(compilation).rejects.toThrow(wrongEntry);
     expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
@@ -312,7 +313,7 @@ describe('webpack alias overrides', () => {
     'preserves a %s',
     async (_label, options, version) => {
       const app = fixture(true, '');
-      expect(await bundle(app, 'webpack', options, { vue2: remapAlias(app) })).toBe(version);
+      expect(await bundle(app, tool, options, { vue2: remapAlias(app) })).toBe(version);
     },
   );
 });
