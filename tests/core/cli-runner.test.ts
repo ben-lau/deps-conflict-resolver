@@ -283,10 +283,19 @@ describe('doctor and prepare commands', () => {
   it('guides init with a minimal offline configuration and only writes a new file on request', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
     const config = join(root, 'legacy deps.json');
+    const manifestPath = join(root, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.dependencies.uninstalled = '1.0.0';
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
     expect(await runCli(['init', '--root', root, '--json'], output)).toBe(0);
     expect(JSON.parse(stdout)).toMatchObject({
       suggestedConfig: { dependencies: ['legacy'] },
       installation: null,
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'DEPENDENCY_NOT_FOUND', packageName: 'uninstalled' }),
+        expect.objectContaining({ code: 'OFFLINE_ALIAS_MISSING', packageName: 'vue' }),
+      ]),
     });
     stdout = '';
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(0);
@@ -298,6 +307,60 @@ describe('doctor and prepare commands', () => {
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(1);
     expect(stderr).toContain('EEXIST');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      dependencies: { legacy: '1.0.0', vue: '2.7.16' },
+      code: 'PEER_NOT_INSTALLED',
+      suggestedConfig: undefined,
+    },
+    {
+      dependencies: { legacy: '1.0.0' },
+      code: 'PEER_NOT_DECLARED',
+      suggestedConfig: { dependencies: ['legacy'] },
+    },
+  ])('uses $code evidence when suggesting entry packages', async (scenario) => {
+    const config = join(root, 'suggested.json');
+    rmSync(join(root, 'node_modules/vue'), { recursive: true });
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'host', dependencies: scenario.dependencies }),
+    );
+
+    expect(await runCli(['init', '--root', root, '--write-config', config, '--json'], output)).toBe(
+      0,
+    );
+    const report = JSON.parse(stdout);
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({ code: scenario.code, packageName: 'vue' }),
+    );
+    expect(report.suggestedConfig).toEqual(scenario.suggestedConfig);
+    expect(existsSync(config)).toBe(scenario.suggestedConfig !== undefined);
+  });
+
+  it('reports missing explicit entries and refuses to write the config', async () => {
+    const config = join(root, 'suggested.json');
+    const args = ['init', 'legacy', 'missing-entry', '--root', root, '--write-config', config];
+
+    expect(await runCli(args, output)).toBe(1);
+    expect(stdout).toContain(
+      '[DEPENDENCY_NOT_FOUND] Configured dependency not found: missing-entry',
+    );
+    expect(stdout).toContain('No config file was written.');
+    expect(existsSync(config)).toBe(false);
+
+    stdout = '';
+    expect(await runCli([...args, '--strict', '--json'], output)).toBe(1);
+    const report = JSON.parse(stdout);
+    expect(report).toMatchObject({
+      dependencies: ['legacy', 'missing-entry'],
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'DEPENDENCY_NOT_FOUND', packageName: 'missing-entry' }),
+      ]),
+    });
+    expect(report).not.toHaveProperty('configFile');
+    expect(existsSync(config)).toBe(false);
   });
 
   it('keeps configured entries and redirect rules while reporting unresolved errors in init', async () => {

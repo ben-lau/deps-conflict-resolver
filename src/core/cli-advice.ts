@@ -56,7 +56,8 @@ export function diagnoseNextSteps(diagnostics: readonly ResolverDiagnostic[]) {
 export function suggestEntryPackages(analysis: AnalysisResult, entries: string[]): string[] {
   const names = new Set(entries);
   const suggested = new Set<string>();
-  for (const { conflictingRanges } of analysis.peerConflicts) {
+  for (const { conflictingRanges, needsAlias } of analysis.peerConflicts) {
+    if (!needsAlias) continue;
     for (const { path } of conflictingRanges) {
       if (path[0] && names.has(path[0])) suggested.add(path[0]);
     }
