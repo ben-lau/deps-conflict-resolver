@@ -9,14 +9,13 @@ import {
 import { join } from 'path';
 import { lstatSync } from 'node:fs';
 import semver from 'semver';
-import { createPackageManagerAdapter, type PackageManagerAdapter } from './package-manager-adapter';
+import {
+  createPackageManagerAdapter,
+  installTimeoutMessage,
+  type PackageManagerAdapter,
+} from './package-manager-adapter';
 
 const logger = createLogger('package-installer');
-
-/**
- * 安装超时时间（毫秒）
- */
-const INSTALL_TIMEOUT = 120000; // 120秒
 
 interface InstalledAliasVerification {
   matches: boolean;
@@ -299,7 +298,7 @@ export class PackageInstaller {
     }
 
     const errorMessage = runResult.timedOut
-      ? `Install timeout after ${INSTALL_TIMEOUT / 1000}s`
+      ? installTimeoutMessage(runResult.timeoutMs)
       : [runResult.stderr, runResult.stdout].filter(Boolean).join('\n') ||
         `Process exited with code ${runResult.exitCode}`;
     logger.error(`Install failed: ${errorMessage}`);

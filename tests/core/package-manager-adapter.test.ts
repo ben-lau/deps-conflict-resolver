@@ -4,10 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { execFile, spawn } from 'child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createPackageManagerAdapter,
-  resolvePackageManagerInvocation,
-} from '../../src/core/package-manager-adapter';
+import { createPackageManagerAdapter } from '../../src/core/package-manager-adapter';
+import { resolvePackageManagerInvocation } from '../../src/core/package-manager-invocation';
 
 vi.mock('child_process', () => ({
   execFile: vi.fn(),
@@ -393,6 +391,7 @@ describe('createPackageManagerAdapter', () => {
           success: false,
           exitCode: null,
           timedOut: true,
+          timeoutMs: 50,
         });
         expect(() => process.kill(pid as number, 0)).toThrow();
       } finally {

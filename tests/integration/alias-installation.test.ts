@@ -11,10 +11,8 @@ import { expect, it, vi } from 'vitest';
 import { createResolver } from '../../src/core/resolver';
 import { runCli } from '../../src/core/cli-runner';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
-import {
-  createPackageManagerAdapter,
-  resolvePackageManagerInvocation,
-} from '../../src/core/package-manager-adapter';
+import { createPackageManagerAdapter } from '../../src/core/package-manager-adapter';
+import { resolvePackageManagerInvocation } from '../../src/core/package-manager-invocation';
 
 const run = promisify(execFile);
 

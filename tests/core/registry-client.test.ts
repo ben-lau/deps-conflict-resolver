@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NpmRegistryClient } from '../../src/core/registry-client';
-import * as packageManager from '../../src/core/package-manager-adapter';
+import * as yarnCommand from '../../src/core/yarn-command';
 import { DEFAULT_NPM_REGISTRY, DEFAULT_NPM_REGISTRY_TIMEOUT_MS } from '../../src/constants';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -360,9 +360,7 @@ describe('NpmRegistryClient', () => {
       const root = mkdtempSync(join(tmpdir(), 'deps-yarn-classic-rc-'));
       try {
         vi.stubEnv('HOME', root);
-        const probe = vi
-          .spyOn(packageManager, 'getInstalledYarnMajor')
-          .mockResolvedValue(installed);
+        const probe = vi.spyOn(yarnCommand, 'getInstalledYarnMajor').mockResolvedValue(installed);
         for (const setting of [
           'npm_config_userconfig',
           'NPM_CONFIG_USERCONFIG',

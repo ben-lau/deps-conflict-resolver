@@ -1,8 +1,9 @@
+import { parseRegistryUrl } from '../utils/registry-url';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { observedReadTextAsync } from '../utils/dependency-inputs';
 import { fileExists, iterateParentDirs } from '../utils/fs';
-import { getInstalledYarnMajor, getPinnedYarnMajor } from './package-manager-adapter';
+import { getInstalledYarnMajor, getPinnedYarnMajor } from './yarn-command';
 
 const DEFAULT_YARN_REGISTRY = 'https://registry.yarnpkg.com';
 
@@ -72,16 +73,7 @@ function expandEnvironment(value: string, setting: string): string {
 
 function registryAddress(value: string): string {
   try {
-    const url = new URL(value);
-    if (
-      (url.protocol === 'https:' || url.protocol === 'http:') &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    ) {
-      return url.href.replace(/\/+$/, '');
-    }
+    return parseRegistryUrl(value).href.replace(/\/+$/, '');
   } catch {
     // The invalid setting may contain credentials.
   }
