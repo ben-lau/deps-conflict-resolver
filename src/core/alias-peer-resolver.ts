@@ -174,7 +174,12 @@ export async function planAliasPeerLinks(
 
     for (const [peerName, { range: spec, optional }] of effectivePeers) {
       if (optional) continue;
-      const { name, range } = resolveDependencyRequirement(peerName, spec, workspace);
+      const { name, range } = resolveDependencyRequirement(
+        peerName,
+        spec,
+        workspace,
+        installedPath,
+      );
       // A shared physical alias cannot change runtime according to its caller.
       // Include consumers satisfied by the host; they have no alias mapping.
       const providers = new Map<string, string[]>();

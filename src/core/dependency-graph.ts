@@ -148,7 +148,13 @@ export function getInstalledDependencyRequirements(
   if (cached) return cached;
   const requirements: DependencyRequirement[] = [];
   for (const peers of node.peerDependenciesByName.values()) {
-    const requirement = getDependencyRequirement(node.manifest, name, peers.get(name), workspace);
+    const requirement = getDependencyRequirement(
+      node.manifest,
+      name,
+      peers.get(name),
+      workspace,
+      node.packagePath,
+    );
     if (requirement) requirements.push(requirement);
   }
   node.requirementsByDependency.set(name, requirements);

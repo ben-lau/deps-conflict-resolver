@@ -219,9 +219,16 @@ catalog:
       expect(result).toBe('^3.4.0');
     });
 
-    it('should resolve workspace: protocol to *', async () => {
-      const result = detector.resolveVersionSpec('internal-pkg', 'workspace:*');
-      expect(result).toBe('*');
+    it.each(['workspace:*', 'workspace:^', 'workspace:~', 'workspace:../internal-pkg'])(
+      'leaves %s unresolved without a local source',
+      (spec) => {
+        expect(detector.resolveVersionSpec('internal-pkg', spec)).toBeNull();
+      },
+    );
+
+    it('should preserve an explicit workspace range', () => {
+      const result = detector.resolveVersionSpec('internal-pkg', 'workspace:^2.0.0');
+      expect(result).toBe('^2.0.0');
     });
 
     it('should resolve npm: protocol to version', async () => {

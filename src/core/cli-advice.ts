@@ -23,6 +23,8 @@ const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
     'Install a compatible peer where the linked consumer can resolve it, or configure the bundler to resolve it to that provider.',
   PEER_PROVIDER_MISMATCH:
     'Inspect the reported nested provider and align its installed name and version with the consumer’s peer declaration.',
+  WORKSPACE_PEER_UNVERIFIED:
+    'Install the workspace source so that it is visible to the consumer, or use an explicit peer range.',
   REGISTRY_ERROR:
     'Check the registry for this package, including its @scope:registry and registry-scoped token in .npmrc.',
   NO_MATCHING_VERSION:

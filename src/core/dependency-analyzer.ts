@@ -649,7 +649,21 @@ export class DependencyAnalyzer {
           packageName,
           request.requiredRange,
           this.workspaceDetector,
+          request.packagePath,
         );
+
+        if (resolvedRange.startsWith('workspace:')) {
+          const requester = request.path.join('>');
+          this.diagnostics.push({
+            code: 'WORKSPACE_PEER_UNVERIFIED',
+            severity: 'error',
+            packageName,
+            requestedBy: [requester],
+            ...(request.packagePath && { importerPaths: [request.packagePath] }),
+            message: `${requester} requires ${packageName}@${resolvedRange} but no verified local workspace source is visible`,
+          });
+          continue;
+        }
 
         if (mainVersion && satisfies(mainVersion, resolvedRange)) continue;
         if (!isDeclared && this.isSatisfiedByOwningWorkspace(packageName, request, resolvedRange))
@@ -1273,7 +1287,12 @@ export class DependencyAnalyzer {
       if (!packagePath) continue;
       const ranges = rangesByPath.get(packagePath) ?? new Set<string>();
       ranges.add(
-        resolveDependencyRequirement(packageName, requiredRange, this.workspaceDetector).range,
+        resolveDependencyRequirement(
+          packageName,
+          requiredRange,
+          this.workspaceDetector,
+          packagePath,
+        ).range,
       );
       rangesByPath.set(packagePath, ranges);
     }
@@ -1832,6 +1851,7 @@ export class DependencyAnalyzer {
         peerName,
         peer.range,
         this.workspaceDetector,
+        baseDir,
       );
       const planned = this.peerAliasRequests.get(peerName);
       const redirectAllowed = !this.options.excludeRedirects[peerName]?.includes(requestName);
