@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.5.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.0...v1.5.1) (2027-01-10)
+
+
+### Bug Fixes
+
+* **core:** close peerOverrides pipeline across dependency graph and shared contexts ([d31c0bc](https://github.com/ben-lau/deps-conflict-resolver/commit/d31c0bcb6259fa1b3e0cbe685fc54e6a0c0ca871))
+* **core:** isolate pruned descendants across nested node_modules and sibling aliases ([ad85cf5](https://github.com/ben-lau/deps-conflict-resolver/commit/ad85cf5bc05cadd0c408feb506c8315bb1d99d8d))
+* **core:** preserve all workspace entry paths for shared physical roots ([5869c37](https://github.com/ben-lau/deps-conflict-resolver/commit/5869c3781e1935ba7397688cad963cd6ff9a722e))
+
+
+### Performance
+
+* **core:** cache canonical package paths and skip redundant shared-peer checks ([53c57b9](https://github.com/ben-lau/deps-conflict-resolver/commit/53c57b95f89c0496410dc1ed3f78fd022c08d51d))
+
 ## [1.5.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.4.2...v1.5.0) (2027-01-06)
 
 
