@@ -19,6 +19,11 @@ import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import type { ResolverDiagnostic } from '../../src/types';
 
+function writeManifest(directory: string, manifest: Record<string, unknown>): void {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
+}
+
 describe('doctor and prepare commands', () => {
   let root: string;
   let stdout: string;
@@ -337,6 +342,64 @@ describe('doctor and prepare commands', () => {
     );
     expect(report.suggestedConfig).toEqual(scenario.suggestedConfig);
     expect(existsSync(config)).toBe(scenario.suggestedConfig !== undefined);
+  });
+
+  it('suggests sorted unique workspace entry names from undeclared peer requests', async () => {
+    rmSync(join(root, 'node_modules/legacy'), { recursive: true });
+    rmSync(join(root, 'node_modules/vue'), { recursive: true });
+    const dependencies = ['legacy', 'workspace-shell', 'z-consumer'];
+    writeManifest(root, {
+      name: 'host',
+      dependencies: { legacy: '1.0.0', 'z-consumer': '1.0.0', 'workspace-shell': 'workspace:*' },
+    });
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      'packages: [packages/*]\ncatalog:\n  runtime: "^2"\n',
+    );
+
+    const shell = join(root, 'packages/shell');
+    writeManifest(shell, {
+      name: 'workspace-shell',
+      version: '1.0.0',
+      dependencies: { legacy: '1.0.0' },
+    });
+    symlinkSync(shell, join(root, 'node_modules/workspace-shell'), 'junction');
+    writeManifest(join(shell, 'node_modules/legacy'), {
+      name: 'legacy',
+      version: '1.0.0',
+      peerDependencies: { runtime: 'catalog:', companion: '^1' },
+    });
+    writeManifest(join(root, 'node_modules/z-consumer'), {
+      name: 'z-consumer',
+      version: '1.0.0',
+      peerDependencies: { runtime: '^2' },
+    });
+
+    const config = join(root, 'suggested.json');
+    expect(await runCli(['init', '--root', root, '--json', '--write-config', config], output)).toBe(
+      0,
+    );
+    const suggested = { dependencies: ['workspace-shell', 'z-consumer'] };
+    const report = JSON.parse(stdout);
+    expect(report.suggestedConfig).toEqual(suggested);
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual(suggested);
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'PEER_NOT_DECLARED',
+        packageName: 'runtime',
+        requestedBy: expect.arrayContaining(['workspace-shell>legacy', 'z-consumer']),
+        peerRequests: expect.arrayContaining([
+          expect.objectContaining({ requestedBy: 'workspace-shell>legacy', requiredRange: '^2' }),
+          expect.objectContaining({ requestedBy: 'z-consumer', requiredRange: '^2' }),
+        ]),
+      }),
+    );
+    const resolver = await createResolver({ projectRoot: root, dependencies, offline: true });
+    expect(resolver.getAnalysisResult()?.missingFirstLevelPeers).toContainEqual({
+      packageName: 'runtime',
+      requestedBy: 'workspace-shell>legacy',
+      requiredRange: 'catalog:',
+    });
   });
 
   it.each(['arguments', 'config'])(
