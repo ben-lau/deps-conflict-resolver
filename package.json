@@ -31,6 +31,10 @@
   },
   "files": [
     "dist",
+    "!dist/cli.cjs",
+    "!dist/cli.cjs.map",
+    "!dist/cli.d.cts",
+    "!dist/cli.d.ts",
     "CHANGELOG.md"
   ],
   "type": "module",
