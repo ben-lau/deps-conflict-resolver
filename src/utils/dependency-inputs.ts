@@ -152,6 +152,15 @@ export function observedExists(path: string): boolean {
   return observe(path, existsSync);
 }
 
+function hasDirectoryEntry(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** A dangling link still occupies its installation slot. */
+export function observedDirectoryEntry(path: string): boolean {
+  return observe(path, hasDirectoryEntry);
+}
+
 function lookupStat(path: string) {
   try {
     return statSync(path, { throwIfNoEntry: false });
