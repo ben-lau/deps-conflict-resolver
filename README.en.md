@@ -207,23 +207,23 @@ module.exports = {
 
 offline=true prohibits registry queries and package-manager installation, including when autoInstall=true is also supplied. Missing verified aliases produce OFFLINE_ALIAS_MISSING. strict=true rejects unresolved required dependencies, installation failures, and ambiguous runtime requests. Automatic installation and permissive handling remain the defaults. autoInstall=false alone does not prohibit registry queries.
 
-### Generate and Reuse an Offline Plan
+### Preview Entry Configuration
 
-`init` previews a minimal configuration based on peer conflicts in installed entry packages. Use `--write-config` to save it as a new JSON file. Review the entries and use the same options for preparation and builds.
+`init` suggests entries based on installed package manifests and explicit `peerOverrides`. Use `--write-config` to save the result as a new JSON file. Review the entries and use the same options for preparation and builds.
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
-pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict --write-plan
+pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict
 pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --strict --json --timings
 ```
 
-Set `preparedPlan: true, strict: true` in the Vite, Webpack, or core options. This mode always runs offline. The resolver validates manifests, lockfiles, physical installation paths, and previously missing lookups. A valid plan skips full analysis. A missing or stale plan falls back to offline analysis. Plans contain absolute installation paths and live in `node_modules/.cache/deps-conflict-resolver/`. Regenerate the plan after dependency changes with `prepare --write-plan`. An existing valid installation can generate one with `prepare --offline --write-plan`.
+If you used the preview, replace `preparedPlan: true` in your build configuration with `offline: true`. Use the standard `prepare --strict` command. With an `onAnalysisComplete` hook, each preparation runs a fresh analysis so the hook can inspect the current result.
 
-With an `onAnalysisComplete` hook, each preparation runs a fresh analysis so the hook can inspect the current result.
+`doctor --timings`, `prepare --timings`, and the core `getTimings()` report phase durations and filesystem probes during analysis. Durations can overlap. Vite's `debug: true` also logs the duration and cache key of optimizer runs.
 
-`doctor --timings`, `prepare --timings`, and the core `getTimings()` report phase durations, including lock waiting, graph analysis, registry access, installation, and plan validation and writing. Durations can overlap. Filesystem counts cover analysis probes. `prepare --offline --write-plan` normally needs one analysis pass. Online preparation verifies the installed tree offline before writing. If a plan exceeds its size or input limit, ordinary offline analysis remains available. `prepare --json` reports the reason in `planFailure`. Vite's `debug: true` also logs the duration and cache key of optimizer runs.
+`doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entries and their direct dependencies. For linked entries, it checks required peers from the consumer's physical directory. In strict builds, Vite and Webpack validate requests that the installed tree could not verify when they resolve the import, allowing a compatible provider supplied by the bundler. Explicit `excludeRedirects` delegates matching requests to the bundler and warns when the known native provider is incompatible.
 
-`doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entry packages and their direct dependencies. Use `doctor --source-hints` for Vue 2 source patterns and suggested `peerOverrides` to review. When `init` finds only source hints, it prints candidate entries and configuration for you to review and save. Online metadata queries honor `@scope:registry` and host- and path-scoped `_authToken` settings in `.npmrc`, including environment variable substitution. An explicit registry takes precedence. If a Modern Yarn scope defines a different `npmRegistryServer`, align it with the explicit registry before installing aliases.
+Online metadata queries honor `@scope:registry` and host- and path-scoped `_authToken` settings in `.npmrc`, including environment variable substitution. An explicit registry takes precedence. If a Modern Yarn scope defines a different `npmRegistryServer`, align it with the explicit registry before installing aliases.
 
 Vite's ssr='auto' adds affected packages and active aliases to ssr.noExternal. During development it also includes them in SSR pre-bundling with the same alias resolution rules, redirecting both CommonJS require and ESM import requests. The default is ssr='manual'. Existing noExternal=true and SSR optimizer settings are preserved and merged. Explicit ssr.external entries retain Vite's own precedence; avoid externalizing affected packages or disabling SSR pre-bundling when automatic redirection is needed.
 

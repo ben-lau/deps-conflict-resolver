@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { buildSync } from 'esbuild';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runCli } from '../../src/core/cli-runner';
@@ -103,7 +93,7 @@ describe('doctor and prepare commands', () => {
     expect(JSON.parse(stdout).actions).toContainEqual(
       expect.objectContaining({
         code: 'OFFLINE_ALIAS_MISSING',
-        message: expect.stringContaining('prepare --strict --write-plan'),
+        message: expect.stringContaining('prepare --strict'),
       }),
     );
   });
@@ -118,7 +108,6 @@ describe('doctor and prepare commands', () => {
         JSON.stringify({
           dependencies: ['legacy'],
           offline,
-          preparedPlan: offline,
           registry: 'https://unused.invalid/',
           packageManager: 'npm',
         }),
@@ -169,7 +158,7 @@ describe('doctor and prepare commands', () => {
       expect(report.actions).toContainEqual(
         expect.objectContaining({
           code: 'ALIAS_PEER_CANDIDATES_UNCHECKED',
-          message: expect.stringMatching(/prepare.*offline: false.*preparedPlan: false/),
+          message: expect.stringMatching(/prepare.*offline: false/),
         }),
       );
       expect(fetch).not.toHaveBeenCalled();
@@ -187,59 +176,45 @@ describe('doctor and prepare commands', () => {
     stdout = '';
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(0);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ dependencies: ['legacy'] });
+    expect(stdout).toContain('prepare --config <options.json> --strict');
+    expect(stdout).toContain('offline: true and strict: true');
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(1);
     expect(stderr).toContain('EEXIST');
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('suggests a Vue peer override for a broad declaration without changing the plan', async () => {
-    writeFileSync(
-      join(root, 'node_modules/legacy/package.json'),
-      JSON.stringify({ name: 'legacy', version: '1.0.0', peerDependencies: { vue: '>=2' } }),
-    );
-    writeFileSync(join(root, 'node_modules/legacy/index.js'), 'export default Vue.extend({});');
-    expect(
-      await runCli(
-        ['doctor', 'legacy', '--root', root, '--offline', '--source-hints', '--json'],
-        output,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(stdout)).toMatchObject({
-      aliases: [],
-      diagnostics: [],
-      sourceHints: [
-        { packageName: 'legacy', config: { peerOverrides: { 'legacy@1.0.0': { vue: '^2' } } } },
-      ],
-    });
-  });
+  it.each(['doctor', 'init'])(
+    'bases %s on package declarations without reading entry code',
+    async (command) => {
+      const legacy = join(root, 'node_modules/legacy');
+      const config = join(root, 'resolver-options.json');
+      writeFileSync(
+        join(legacy, 'package.json'),
+        JSON.stringify({
+          name: 'legacy',
+          version: '1.0.0',
+          peerDependencies: { vue: '>=2' },
+          exports: { '.': './index.js' },
+        }),
+      );
+      const args = command === 'init' ? ['--write-config', config] : ['legacy', '--strict'];
+      const reports = [];
+      for (const contents of ['export default "Vue.extend(";', 'export default 42;']) {
+        stdout = '';
+        writeFileSync(join(legacy, 'index.js'), contents);
+        expect(
+          await runCli([command, ...args, '--root', root, '--offline', '--json'], output),
+        ).toBe(0);
+        reports.push(JSON.parse(stdout));
+      }
 
-  it('prints a reviewable config for an exports-only source hint without writing an empty config', async () => {
-    const legacy = join(root, 'node_modules/legacy');
-    const config = join(root, 'resolver-options.json');
-    writeFileSync(
-      join(legacy, 'package.json'),
-      JSON.stringify({
-        name: 'legacy',
-        version: '1.0.0',
-        peerDependencies: { vue: '>=2' },
-        exports: { '.': { import: './component.mjs' } },
-      }),
-    );
-    writeFileSync(join(legacy, 'component.mjs'), 'export default Vue.extend({});');
-    expect(await runCli(['init', '--root', root, '--write-config', config, '--json'], output)).toBe(
-      0,
-    );
-    expect(existsSync(config)).toBe(false);
-    const report = JSON.parse(stdout);
-    expect(report).not.toHaveProperty('configFile');
-    expect(report.sourceHints).toMatchObject([
-      {
-        packageName: 'legacy',
-        config: { dependencies: ['legacy'], peerOverrides: { 'legacy@1.0.0': { vue: '^2' } } },
-      },
-    ]);
-    expect(report).not.toHaveProperty('suggestedConfig');
-  });
+      expect(reports[0]).toEqual(reports[1]);
+      expect(reports[0]).toMatchObject({ aliases: [], diagnostics: [] });
+      expect(reports[0]).not.toHaveProperty('sourceHints');
+      expect(reports[0]).not.toHaveProperty('suggestedConfig');
+      expect(existsSync(config)).toBe(false);
+    },
+  );
 
   it('warns when a visible optional peer is incompatible and passes in strict mode', async () => {
     writeFileSync(
@@ -320,256 +295,28 @@ describe('doctor and prepare commands', () => {
     expect(JSON.parse(stdout).timings.counts.manifestReads).toBeGreaterThan(0);
   });
 
-  async function writePlan(dependency = 'legacy'): Promise<string> {
-    const code = await runCli(
-      ['prepare', dependency, '--root', root, '--strict', '--offline', '--write-plan', '--json'],
-      output,
-    );
-    expect(code, stdout).toBe(0);
-    return (JSON.parse(stdout) as { preparedPlan: string }).preparedPlan;
-  }
-
-  it('records and writes an offline plan during the sole analysis pass', async () => {
-    writeAlias();
-    expect(
-      await runCli(
-        [
-          'prepare',
-          'legacy',
-          '--root',
-          root,
-          '--offline',
-          '--strict',
-          '--write-plan',
-          '--json',
-          '--timings',
-        ],
-        output,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(stdout)).toMatchObject({
-      preparedPlan: expect.any(String),
-      activeAliases: [expect.objectContaining({ aliasName: 'vue2' })],
-      timings: {
-        counts: { analysisPasses: 1, registryRequests: 0, packageManagerRuns: 0 },
-        milliseconds: { planValidation: expect.any(Number), planWrite: expect.any(Number) },
-      },
-    });
-    expect(JSON.parse(stdout).timings.counts.planObservations).toBeGreaterThan(0);
-  });
-
-  it('reports a plan write error without discarding valid offline analysis', async () => {
-    writeAlias();
-    writeFileSync(join(root, 'node_modules/.cache'), 'occupied');
-    expect(
-      await runCli(
-        [
-          'prepare',
-          'legacy',
-          '--root',
-          root,
-          '--offline',
-          '--strict',
-          '--write-plan',
-          '--json',
-          '--timings',
-        ],
-        output,
-      ),
-    ).toBe(1);
-    const report = JSON.parse(stdout);
-    expect(report).toMatchObject({
-      activeAliases: [expect.objectContaining({ aliasName: 'vue2' })],
-      diagnostics: [],
-      planFailure: { code: 'PLAN_WRITE_FAILED', message: expect.any(String) },
-      timings: { counts: { analysisPasses: 1 } },
-    });
-    expect(report).not.toHaveProperty('preparedPlan');
-  });
-
-  it.each(['doctor', 'prepare'] as const)(
-    'honors the offline contract of a shared prepared-plan config in %s',
-    async (command) => {
-      const config = join(root, 'offline.json');
-      writeFileSync(
-        config,
-        JSON.stringify({
-          dependencies: ['legacy'],
-          preparedPlan: true,
-          strict: true,
-          packageManager: 'npm',
-          registry: 'https://unused.invalid/',
-        }),
-      );
-      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        throw new Error('Unexpected online query');
-      });
-      await runCli([command, '--config', config, '--root', root, '--json', '--timings'], output);
-      expect(fetch).not.toHaveBeenCalled();
-      expect(JSON.parse(stdout)).toMatchObject({
-        diagnostics: expect.arrayContaining([
-          expect.objectContaining({ code: 'OFFLINE_ALIAS_MISSING' }),
-        ]),
-        timings: { counts: { analysisPasses: 1, packageManagerRuns: 0 } },
-      });
-    },
-  );
-
-  it('writes a reusable plan for a workspace with no local node_modules', async () => {
-    writeAlias();
-    const child = join(root, 'packages/app');
-    mkdirSync(child, { recursive: true });
-    writeFileSync(
-      join(child, 'package.json'),
-      JSON.stringify({
-        name: 'app',
-        dependencies: { legacy: '1.0.0', vue: '3.5.0', vue2: 'npm:vue@2.7.16' },
-      }),
-    );
-    expect(
-      await runCli(
-        [
-          'prepare',
-          'legacy',
-          '--root',
-          child,
-          '--package-manager',
-          'npm',
-          '--offline',
-          '--strict',
-          '--write-plan',
-          '--json',
-        ],
-        output,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(stdout)).toHaveProperty('preparedPlan');
-    const resolver = await createResolver({
-      projectRoot: child,
-      dependencies: ['legacy'],
-      packageManager: 'npm',
-      preparedPlan: true,
-      strict: true,
-    });
-    expect(resolver.getTimings().counts).toMatchObject({ planHits: 1, analysisPasses: 0 });
-  });
-
-  it('only reuses a plan with the same effective Node package lookup paths', () => {
-    rmSync(join(root, 'node_modules/legacy'), { recursive: true });
-    const global = join(root, 'global');
-    mkdirSync(join(global, 'legacy'), { recursive: true });
-    writeFileSync(join(global, 'legacy/package.json'), '{"name":"legacy","version":"1.0.0"}');
-    const bundle = join(root, 'resolver.cjs');
-    buildSync({
-      stdin: {
-        contents:
-          "export { runCli } from './src/core/cli-runner'; export { createResolver } from './src/index';",
-        resolveDir: process.cwd(),
-      },
-      outfile: bundle,
-      bundle: true,
-      platform: 'node',
-    });
-    const script = String.raw`
-      const {createResolver, runCli} = require(process.argv[1]);
-      const root = process.argv[2];
-      const registry = 'https://unused.invalid/';
-      console.info = console.warn = () => {};
-      (async () => {
-        if (process.argv[3] === 'write') {
-          process.exitCode = await runCli(['prepare','legacy','--root',root,'--offline','--strict','--write-plan','--json','--package-manager','npm','--registry',registry]);
-          return;
-        }
-        try {
-          const result = await createResolver({projectRoot: root, dependencies: ['legacy'], packageManager: 'npm', registry, preparedPlan: true, strict: true});
-          console.log(JSON.stringify(result.getTimings().counts));
-        } catch (error) {
-          console.log(JSON.stringify({codes: error.diagnostics?.map(d => d.code)}));
-        }
-      })().catch(error => { console.error(error); process.exitCode = 1; });
-    `;
-    const run = (mode: 'read' | 'write', flags: string[] = []) =>
-      JSON.parse(
-        execFileSync(process.execPath, [...flags, '-e', script, bundle, root, mode], {
-          env: { ...process.env, NODE_PATH: global },
-          encoding: 'utf8',
-        }),
-      );
-    expect(run('write')).toHaveProperty('preparedPlan');
-    expect(run('read')).toMatchObject({ planHits: 1 });
-    expect(run('read', ['--no-global-search-paths'])).toEqual({
-      codes: expect.arrayContaining(['DEPENDENCY_NOT_FOUND']),
-    });
-  });
-
-  it('uses the persisted plan without analysis, network, or installation and verifies provider links', async () => {
-    const first = join(root, 'first-vue2');
-    const second = join(root, 'second-vue2');
-    const providerLink = join(root, 'node_modules/vue2');
-    for (const directory of [first, second]) {
-      mkdirSync(directory);
-      writeFileSync(
-        join(directory, 'package.json'),
-        JSON.stringify({ name: 'vue', version: '2.7.16' }),
-      );
-    }
-    symlinkSync(first, providerLink, 'junction');
-    await writePlan();
+  it('rejects a preview plan option before resolver or CLI preparation can install', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
-    const start = () =>
-      createResolver({
-        projectRoot: root,
-        dependencies: ['legacy'],
-        strict: true,
-        preparedPlan: true,
-      });
-    const hit = await start();
-    expect(hit.getAliasPathMappings()[0]?.path).toMatch(/[/\\]first-vue2$/);
-    expect(hit.getTimings().counts).toMatchObject({
-      analysisPasses: 0,
-      planHits: 1,
-      registryRequests: 0,
-      packageManagerRuns: 0,
-    });
-    expect(hit.getInstallResult()).toBeNull();
+    const adapter = vi.spyOn(packageManager, 'createPackageManagerAdapter');
+    const options = { projectRoot: root, dependencies: ['legacy'], preparedPlan: true };
+    await expect(createResolver(options)).rejects.toThrow(/preparedPlan.*offline: true/);
 
-    rmSync(providerLink);
-    symlinkSync(second, providerLink, 'junction');
-    const changed = await start();
-    expect(changed.getAliasPathMappings()[0]?.path).toMatch(/[/\\]second-vue2$/);
-    expect(changed.getTimings().counts).toMatchObject({
-      analysisPasses: 1,
-      planMisses: 1,
-      registryRequests: 0,
+    const file = join(root, 'preview-options.json');
+    writeFileSync(file, JSON.stringify(options));
+    expect(await runCli(['prepare', '--config', file, '--json'], output)).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({
+      error: expect.stringMatching(/preparedPlan.*offline: true/),
     });
     expect(fetch).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
   });
 
-  it('invalidates an empty plan when a previously absent dependency appears', async () => {
-    writeFileSync(
-      join(root, 'node_modules/legacy/package.json'),
-      JSON.stringify({ name: 'legacy', version: '1.0.0', dependencies: { child: '1.0.0' } }),
-    );
-    const file = await writePlan();
-    const start = () =>
-      createResolver({ projectRoot: root, dependencies: ['legacy'], preparedPlan: true });
-    const hit = await start();
-    expect(hit.getAliasPathMappings()).toEqual([]);
-    expect(hit.getTimings().counts.analysisPasses).toBe(0);
-
-    const child = join(root, 'node_modules/child');
-    mkdirSync(child);
-    writeFileSync(
-      join(child, 'package.json'),
-      JSON.stringify({ name: 'child', version: '1.0.0', peerDependencies: { vue: '^2' } }),
-    );
-    const changed = await start();
-    expect(changed.getTimings().counts.planMisses).toBe(1);
-    expect(changed.getDiagnostics()).toEqual(
-      expect.arrayContaining([expect.objectContaining({ code: 'TRANSITIVE_PEER_CONFLICT' })]),
-    );
-    writeFileSync(file, '{"payload":"corrupt"}');
-    expect((await start()).getTimings().counts.analysisPasses).toBe(1);
+  it.each([
+    ['doctor', '--source-hints'],
+    ['prepare', '--write-plan'],
+  ])('rejects the withdrawn %s flag %s', async (command, option) => {
+    expect(await runCli([command, 'legacy', option, '--root', root, '--json'], output)).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({ error: 'Unknown option: ' + option });
   });
 
   it.each([

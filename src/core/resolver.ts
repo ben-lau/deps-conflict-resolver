@@ -50,15 +50,7 @@ import {
   type VerifyPeerProvider,
 } from './installed-peer-providers';
 import {
-  preparePlanDirectory,
-  preparedPlanLocation,
-  readPreparedPlan,
-  writePreparedPlan,
-  type PlanWriteResult,
-} from './prepared-plan';
-import {
   DependencyWatch,
-  observeProjectLockfiles,
   type AnalyzedProject,
   type AnalysisSnapshot,
   type WatchChanges,
@@ -80,11 +72,6 @@ interface WatchCapture {
   key?: string;
   inputs?: DependencyInputs;
   recoveryFiles?: readonly string[];
-}
-
-interface PlanCapture {
-  inputs: DependencyInputs;
-  result?: PlanWriteResult;
 }
 
 interface ResolutionDraft {
@@ -128,8 +115,6 @@ interface ResolverBuild {
   peerProviderRequests(): readonly string[];
   peerProviderCheck(request: string, importer?: string): VerifyPeerProvider | undefined;
   guardGeneration(): () => void;
-  initializeAndSavePreparedPlan(): Promise<PlanWriteResult | undefined>;
-  savePreparedPlan(): Promise<PlanWriteResult | undefined>;
   assertWatchCanWait(): void;
   trackPackageLookups(): void;
   refreshForWatch(changes: WatchChanges): Promise<boolean>;
@@ -147,6 +132,12 @@ const buildAccess = Symbol();
 /** Internal interface for bundler adapters. */
 export function getResolverBuild(resolver: DepsConflictResolver): ResolverBuild {
   return resolver[buildAccess];
+}
+
+export function assertSupportedOptions(options: DepsConflictResolverOptions): void {
+  if ('preparedPlan' in options) {
+    throw new Error('preparedPlan has been removed. Use offline: true for read-only preparation.');
+  }
 }
 
 function importerAmbiguityKey({ packageName, aliases, importerPaths }: ResolverDiagnostic): string {
@@ -227,8 +218,6 @@ export class DepsConflictResolver {
     peerProviderCheck: (request, importer) =>
       this.published?.peerVerifier?.forRequest(requestPackageName(request), importer),
     guardGeneration: () => this.guardGeneration(),
-    initializeAndSavePreparedPlan: () => this.initializeAndSavePreparedPlan(),
-    savePreparedPlan: () => this.savePreparedPlan(),
     assertWatchCanWait: () => this.assertWatchCanWait(),
     trackPackageLookups: () => {
       this.tracksPackageLookups = true;
@@ -251,6 +240,7 @@ export class DepsConflictResolver {
   };
 
   constructor(userOptions: DepsConflictResolverOptions, hooks: PluginHooks = {}) {
+    assertSupportedOptions(userOptions);
     this.userOptions = userOptions;
     this.hooks = hooks;
 
@@ -272,7 +262,7 @@ export class DepsConflictResolver {
       registry: configuredRegistry,
       peerOverrides,
     } = userOptions;
-    const offline = userOptions.offline === true || userOptions.preparedPlan === true;
+    const offline = userOptions.offline === true;
     // 创建环境检测器
     const environment = createEnvironmentDetector(projectRoot);
 
@@ -307,7 +297,6 @@ export class DepsConflictResolver {
       ...(configuredRegistry && { registryOverride: configuredRegistry }),
       autoInstall: offline ? false : (userOptions.autoInstall ?? DEFAULT_OPTIONS.autoInstall),
       offline,
-      ...(userOptions.preparedPlan && { preparedPlan: true }),
       strict: userOptions.strict ?? false,
       debug: userOptions.debug ?? DEFAULT_OPTIONS.debug,
       aliasPrefix: userOptions.aliasPrefix ?? DEFAULT_OPTIONS.aliasPrefix,
@@ -324,15 +313,15 @@ export class DepsConflictResolver {
     return this.initializePreparation();
   }
 
-  private async initializePreparation(watch?: WatchCapture, plan?: PlanCapture): Promise<void> {
+  private async initializePreparation(watch?: WatchCapture): Promise<void> {
     if (this.initialized) {
       if (this.preparation) await waitForProjectPreparation(this.preparation);
       this.snapshotCurrent();
       return;
     }
 
-    const inputs = plan?.inputs ?? watch?.inputs;
-    const initialize = () => this.initializeGeneration(watch, plan);
+    const inputs = watch?.inputs;
+    const initialize = () => this.initializeGeneration(watch);
     const initialization = (this.initializationPromise ??= this.withPreparationCache(() =>
       inputs ? inputs.record(initialize) : initialize(),
     ));
@@ -473,7 +462,7 @@ export class DepsConflictResolver {
     return withoutDependencyInputs(() => withFileSystemCache(this.fileSystemCache, task));
   }
 
-  private async initializeGeneration(watch?: WatchCapture, plan?: PlanCapture): Promise<void> {
+  private async initializeGeneration(watch?: WatchCapture): Promise<void> {
     // A previous generation may repopulate IO caches during peer linkage or
     // adapter setup. Refresh before environment detection and the first read.
     clearPackageJsonCache();
@@ -524,7 +513,7 @@ export class DepsConflictResolver {
       // Keep the lock through installation and publication.
       await withProjectPreparation(
         preparation,
-        (markChanged) => this.prepareInitialSnapshot(markChanged, analysis, watch, plan),
+        (markChanged) => this.prepareInitialSnapshot(markChanged, analysis, watch),
         this.observer,
         this.options.autoInstall ? 'write' : 'read',
         this.trackLockWait,
@@ -596,20 +585,16 @@ export class DepsConflictResolver {
     markChanged: () => void,
     candidate?: AnalysisSnapshot,
     watch?: WatchCapture,
-    plan?: PlanCapture,
   ): Promise<void> {
     try {
-      const planFile = plan && (await this.beginPreparedPlan(plan));
       const registryClient = new NpmRegistryClient(this.metrics, this.options);
-      const cached = this.hooks.onAnalysisComplete ? undefined : this.loadPreparedPlan();
       this.setAnalysis(
-        cached ??
-          (candidate &&
+        candidate &&
           candidate.revision === this.preparation?.revision &&
           candidate.key === inputKey(this.options) &&
           candidate.inputs.matches()
-            ? candidate
-            : await this.analyzeCurrent({ clearCache: false, registryClient })),
+          ? candidate
+          : await this.analyzeCurrent({ clearCache: false, registryClient }),
       );
       this.assertResolved(null);
       if (!this.options.autoInstall) {
@@ -626,10 +611,6 @@ export class DepsConflictResolver {
       this.logMissingFirstLevelPeers(this.draft.analysis!);
       this.observeSnapshot();
       if (watch) this.recordWatchFiles();
-      if (planFile && !this.generationDiagnostics().some(({ severity }) => severity === 'error')) {
-        observeProjectLockfiles(this.options.projectRoot, this.preparation!.owner);
-        plan.result = await this.persistPreparedPlan(planFile, plan.inputs, this.draft.analysis!);
-      }
       if (watch) {
         if (watch.inputs?.reusable && watch.key !== undefined && watch.key === this.watchKey()) {
           this.watch.snapshot = {
@@ -644,114 +625,6 @@ export class DepsConflictResolver {
       }
     } finally {
       clearPackageJsonCache();
-    }
-  }
-
-  private async beginPreparedPlan(plan: PlanCapture): Promise<string | undefined> {
-    // Creating node_modules for a hoisted project changes Node's lookup
-    // observations. Make the output directory before capturing the graph.
-    const file = preparedPlanLocation(this.options, this.preparation!.owner);
-    if (!file) {
-      plan.result = {
-        failure: {
-          code: 'PLAN_UNSUPPORTED',
-          message: 'Dependency plans require standard node_modules package lookup',
-        },
-      };
-      return undefined;
-    }
-    try {
-      await preparePlanDirectory(file);
-      return file;
-    } catch (error) {
-      plan.result = { failure: { code: 'PLAN_WRITE_FAILED', message: String(error) } };
-      return undefined;
-    }
-  }
-
-  private async persistPreparedPlan(
-    file: string,
-    inputs: DependencyInputs,
-    analysis: AnalysisResult,
-  ): Promise<PlanWriteResult> {
-    const observations = inputs.observationCount;
-    this.metrics.counts.planObservations += observations;
-    if (inputs.atCapacity) {
-      return {
-        failure: {
-          code: 'PLAN_INPUT_LIMIT',
-          observations,
-          observationLimit: inputs.limit,
-          message:
-            'Dependency plan exceeded its input limit. This project can use ordinary offline analysis.',
-        },
-      };
-    }
-    if (!this.metrics.measure('planValidation', () => inputs.matches())) {
-      return {
-        failure: {
-          code: 'PLAN_INPUT_CHANGED',
-          observations,
-          message:
-            'Could not verify a stable installed dependency tree. Retry after dependency changes finish.',
-        },
-      };
-    }
-    try {
-      await this.metrics.measureAsync('planWrite', () =>
-        writePreparedPlan(file, { analysis, inputs }),
-      );
-      return { file };
-    } catch (error) {
-      return { failure: { code: 'PLAN_WRITE_FAILED', observations, message: String(error) } };
-    }
-  }
-
-  private loadPreparedPlan(): AnalyzedProject | undefined {
-    if (!this.options.preparedPlan) return undefined;
-    const file = preparedPlanLocation(this.options, this.preparation!.owner);
-    const plan = file
-      ? this.metrics.measure('planValidation', () => readPreparedPlan(file))
-      : undefined;
-    if (!plan) {
-      this.metrics.counts.planMisses++;
-      logger.info(
-        'No current dependency plan. Running offline analysis. Run prepare --write-plan to refresh it.',
-      );
-      return undefined;
-    }
-    this.metrics.counts.planHits++;
-    this.metrics.counts.planObservations += plan.inputs.observationCount;
-    currentDependencyInputs()?.merge(plan.inputs);
-    return {
-      result: plan.analysis,
-      packageLookups: this.tracksPackageLookups ? plan.inputs.packageLookups() : undefined,
-    };
-  }
-
-  private async initializeAndSavePreparedPlan(): Promise<PlanWriteResult | undefined> {
-    if (!this.userOptions.offline || this.initializationPromise)
-      throw new Error('Write a plan during fresh offline preparation');
-    const plan: PlanCapture = { inputs: new DependencyInputs('plan') };
-    await this.initializePreparation(undefined, plan);
-    return plan.result;
-  }
-
-  private async savePreparedPlan(): Promise<PlanWriteResult | undefined> {
-    if (!this.initialized)
-      throw new Error('Initialize the resolver before saving a dependency plan');
-    const verifier = new DepsConflictResolver({
-      ...this.userOptions,
-      projectRoot: this.options.projectRoot,
-      offline: true,
-      autoInstall: false,
-      strict: true,
-      preparedPlan: false,
-    });
-    try {
-      return await verifier.initializeAndSavePreparedPlan();
-    } finally {
-      this.metrics.add(verifier.metrics);
     }
   }
 

@@ -33,7 +33,7 @@ export interface WatchedFiles {
   installedPaths: Map<string, string>;
 }
 
-export function observeProjectLockfiles(projectRoot: string, owner: string) {
+function observeProjectLockfiles(projectRoot: string, owner: string) {
   const existing = new Set<string>();
   const missing = new Set<string>();
   let inPreparationOwner = true;

@@ -16,6 +16,7 @@ const mockResolverInstance = {
 };
 
 vi.mock('../../../src/core/resolver', () => ({
+  assertSupportedOptions: vi.fn(),
   getResolverBuild: () => ({
     deferPeerProviderChecks: vi.fn(),
     peerProviderRequests: () => [],

@@ -1,6 +1,10 @@
 import type { Compiler, NormalModule, WebpackPluginInstance, ResolveData } from 'webpack';
 import type { PluginConfig, AnalysisResult } from '../../types/index';
-import { DepsConflictResolver, getResolverBuild } from '../../core/resolver';
+import {
+  assertSupportedOptions,
+  DepsConflictResolver,
+  getResolverBuild,
+} from '../../core/resolver';
 import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
 import { createLogger, LogLevel } from '../../utils/logger';
 import { isPathLikeRequest, isWebpackInternalRequest } from '../../utils/module-request';
@@ -80,6 +84,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
   private redirectOptions = new WeakMap<ResolveOptions, Map<string, ResolveOptions>>();
 
   constructor(config: PluginConfig) {
+    assertSupportedOptions(config);
     this.config = config;
 
     if (config.debug) {

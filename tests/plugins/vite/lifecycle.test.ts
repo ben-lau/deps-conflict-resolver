@@ -24,7 +24,6 @@ import plugin from '../../../src/plugins/vite';
 import { InstalledProviderWatch } from '../../../src/plugins/vite/installed-provider-watch';
 import * as packageManager from '../../../src/core/package-manager-adapter';
 import { DependencyAnalyzer } from '../../../src/core/dependency-analyzer';
-import { DepsConflictResolver, getResolverBuild } from '../../../src/core/resolver';
 import {
   getProjectPreparation,
   withProjectPreparation,
@@ -86,30 +85,24 @@ afterEach(() => {
 
 describe('Vite final configuration', () => {
   it.each([
-    { watch: false, preparedPlan: false, existingDirectory: false },
-    { watch: true, preparedPlan: false, existingDirectory: true },
-    { watch: false, preparedPlan: true, existingDirectory: true },
-    { watch: true, preparedPlan: true, existingDirectory: false },
+    { watch: false, existingDirectory: false },
+    { watch: true, existingDirectory: true },
+    { watch: false, existingDirectory: true },
+    { watch: true, existingDirectory: false },
   ])(
-    'handles a nearer peer installed after configuration (watch=$watch, plan=$preparedPlan)',
-    async ({ watch, preparedPlan, existingDirectory }) => {
+    'handles a nearer peer installed after configuration (watch=$watch, existing node_modules=$existingDirectory)',
+    async ({ watch, existingDirectory }) => {
       const root = fixture('2.7.16');
       const consumer = join(root, 'node_modules/legacy');
       const options = { projectRoot: root, dependencies: ['legacy'], offline: true, strict: true };
       if (existingDirectory) mkdirSync(join(consumer, 'node_modules'));
-      if (preparedPlan) {
-        const result = await getResolverBuild(
-          new DepsConflictResolver(options),
-        ).initializeAndSavePreparedPlan();
-        expect(result?.file).toBeDefined();
-      }
       const analyze = vi.spyOn(DependencyAnalyzer.prototype, 'analyze');
       const builder = await createBuilder(
         {
           root,
           configFile: false,
           logLevel: 'silent',
-          plugins: [plugin({ ...options, preparedPlan })],
+          plugins: [plugin(options)],
           build: {
             lib: { entry: join(root, 'entry.js'), formats: ['cjs'], fileName: () => 'runtime.cjs' },
             watch: watch ? {} : null,
@@ -117,7 +110,7 @@ describe('Vite final configuration', () => {
         },
         true,
       );
-      expect(analyze).toHaveBeenCalledTimes(preparedPlan ? 0 : 1);
+      expect(analyze).toHaveBeenCalledTimes(1);
       writeModule(
         consumer,
         'vue',
@@ -141,14 +134,14 @@ describe('Vite final configuration', () => {
           });
         });
         expect(createRequire(import.meta.url)(output).version).toBe('nearer-provider');
-        expect(analyze).toHaveBeenCalledTimes(preparedPlan ? 1 : 2);
+        expect(analyze).toHaveBeenCalledTimes(2);
       } finally {
         await watcher.close();
       }
     },
   );
 
-  it.each(['strict build', 'watch', 'prepared watch', 'unchanged watch'] as const)(
+  it.each(['strict build', 'watch', 'unchanged watch'] as const)(
     'validates the configured entry before the first %s',
     async (mode) => {
       const root = fixture('2.7.16');
@@ -167,20 +160,13 @@ describe('Vite final configuration', () => {
         'import {version as peer} from "vue"; export const version = "new-entry:" + peer;',
       );
       const options = { projectRoot: root, dependencies: ['legacy'], offline: true, strict: true };
-      const preparedPlan = mode === 'prepared watch';
-      if (preparedPlan) {
-        const result = await getResolverBuild(
-          new DepsConflictResolver(options),
-        ).initializeAndSavePreparedPlan();
-        expect(result?.file).toBeDefined();
-      }
       const analyze = vi.spyOn(DependencyAnalyzer.prototype, 'analyze');
       const builder = await createBuilder(
         {
           root,
           configFile: false,
           logLevel: 'silent',
-          plugins: [plugin({ ...options, preparedPlan })],
+          plugins: [plugin(options)],
           build: {
             lib: { entry: join(root, 'entry.js'), formats: ['cjs'], fileName: () => 'runtime.cjs' },
             watch: mode === 'strict build' ? null : {},
@@ -188,7 +174,7 @@ describe('Vite final configuration', () => {
         },
         true,
       );
-      expect(analyze).toHaveBeenCalledTimes(preparedPlan ? 0 : 1);
+      expect(analyze).toHaveBeenCalledTimes(1);
       const changed = mode !== 'unchanged watch';
       if (changed) {
         if (linked) rmSync(slot);

@@ -207,23 +207,23 @@ module.exports = {
 
 offline=true 禁止 registry 查询及包管理器安装，即使同时设置 autoInstall=true 也不会安装。缺少已验证 alias 时会产生 OFFLINE_ALIAS_MISSING；strict=true 会使未解决的必要依赖、安装失败或实际请求中的上下文歧义报错。默认仍保留自动安装和宽松处理方式。autoInstall=false 只关闭安装，本身不会禁止版本查询。
 
-### 生成与复用离线计划
+### 预览入口配置
 
-`init` 根据已安装的入口 peer 冲突生成精简配置。默认输出预览，`--write-config` 可以写入一个新 JSON 文件。确认建议的入口后，使用同一份配置完成准备和构建。
+`init` 根据已安装包的清单和显式 `peerOverrides` 建议入口。默认输出预览，`--write-config` 可以写入一个新 JSON 文件。确认建议的入口后，使用同一份配置完成准备和构建。
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
-pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict --write-plan
+pnpm exec deps-conflict-resolver prepare --config ./legacy-deps.json --strict
 pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --strict --json --timings
 ```
 
-在 Vite、Webpack 或核心选项中设置 `preparedPlan: true, strict: true`。此模式始终离线。构建会校验包清单、锁文件、真实安装路径和此前未命中的查找输入。计划命中会跳过全图分析，计划缺失或失效会触发离线分析。计划记录当前安装的绝对路径，保存在 `node_modules/.cache/deps-conflict-resolver/` 中。依赖变更后可以重新运行 `prepare --write-plan`。已有有效安装时，可用 `prepare --offline --write-plan` 生成计划。
+使用过预览版的项目，把构建配置中的 `preparedPlan: true` 替换为 `offline: true`，并使用普通的 `prepare --strict`。配置 `onAnalysisComplete` 时，每次准备都会重新分析，以便回调观察当次结果。
 
-配置 `onAnalysisComplete` 时，每次准备都会重新分析，以便回调观察当次结果。
+`doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告阶段耗时及分析过程中的文件探针次数。分析、依赖图和 Registry 阶段可能重叠。Vite 的 `debug: true` 也会输出实际执行的预构建耗时与缓存键。
 
-`doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告各阶段耗时。分析、依赖图和 Registry 阶段可能重叠。文件探针计数来自分析过程，计划校验和写入耗时另列。`prepare --offline --write-plan` 通常只分析一次，在线安装后的计划仍需离线复查。超出计划大小或输入上限时，可以继续使用普通离线分析。`prepare --json` 的 `planFailure` 字段会报告原因。Vite 的 `debug: true` 也会输出实际执行的预构建耗时与缓存键。
+`doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
 
-`doctor` 会给出诊断对应的下一步，并报告配置入口和直接依赖可见的版本不兼容的可选 peer。使用 `doctor --source-hints` 可以查看 Vue 2 编译特征提示和待确认的 `peerOverrides` 配置。`init` 也会输出这些提示。如果只有源码线索，`init` 会给出待确认的入口和配置示例，确认后再保存使用。在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 及对应主机和路径下的 `_authToken`，支持环境变量插值。
+在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 及对应主机和路径下的 `_authToken`，支持环境变量插值。
 
 Vite 的 ssr='auto' 会把受影响的包和有效 alias 加入 ssr.noExternal，开发时也将它们加入 SSR 预构建并使用相同的 alias 解析规则，使 CommonJS 的 require 和 ESM 的 import 都能重定向。默认 ssr='manual'，由使用者配置。已有 noExternal=true 和 SSR 预构建配置会合并保留。显式 ssr.external 仍遵循 Vite 自身的优先级；需要自动重定向时，应避免同时外置这些包或禁用 SSR 预构建。
 
