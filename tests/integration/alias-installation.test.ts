@@ -5,9 +5,12 @@ import { promisify } from 'node:util';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'vite';
 import { expect, it, vi } from 'vitest';
 import { createResolver } from '../../src/core/resolver';
 import { runCli } from '../../src/core/cli-runner';
+import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 import {
   createPackageManagerAdapter,
   resolvePackageManagerInvocation,
@@ -87,7 +90,15 @@ it.each(['npm', 'pnpm'] as const)(
   10_000,
 );
 
-it('prepares a real npm alias from imported options and reuses it offline after a frozen install', async () => {
+async function verifyAliasInstall({
+  version,
+  occupied,
+  alias,
+}: {
+  version: string;
+  occupied: string[];
+  alias: string;
+}) {
   const root = await mkdtemp(join(tmpdir(), 'deps-real-install-'));
   const server = createServer();
   try {
@@ -99,12 +110,15 @@ it('prepares a real npm alias from imported options and reuses it offline after 
       join(packageDir, 'package.json'),
       JSON.stringify({
         name: 'vue',
-        version: '2.7.16',
+        version,
         main: 'index.js',
         files: ['index.js'],
       }),
     );
-    await writeFile(join(packageDir, 'index.js'), 'module.exports = { version: "2.7.16" };');
+    await writeFile(
+      join(packageDir, 'index.js'),
+      'module.exports = ' + JSON.stringify({ version }) + ';',
+    );
     const invocation = resolvePackageManagerInvocation('npm');
     const packed = await run(
       invocation.command,
@@ -139,7 +153,7 @@ it('prepares a real npm alias from imported options and reuses it offline after 
     const registry = 'http://127.0.0.1:' + address.port;
     const manifest = {
       name: 'vue',
-      version: '2.7.16',
+      version,
       main: 'index.js',
       dist: {
         tarball: registry + '/vue/-/' + filename,
@@ -152,7 +166,7 @@ it('prepares a real npm alias from imported options and reuses it offline after 
       requests++;
       if (request.url === '/vue/-/' + filename) {
         response.end(tarball);
-      } else if (request.url === '/vue/2.7.16') {
+      } else if (request.url === '/vue/' + encodeURIComponent(version)) {
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify(manifest));
       } else if (request.url === '/vue') {
@@ -160,8 +174,12 @@ it('prepares a real npm alias from imported options and reuses it offline after 
         response.end(
           JSON.stringify({
             name: 'vue',
-            'dist-tags': { latest: '2.7.16' },
-            versions: { '2.7.16': manifest },
+            'dist-tags': { latest: version },
+            versions: {
+              [version]: manifest,
+              // npm indexes exact version lookups without build metadata.
+              [version.split('+', 1)[0]!]: manifest,
+            },
           }),
         );
       } else {
@@ -170,17 +188,23 @@ it('prepares a real npm alias from imported options and reuses it offline after 
       }
     });
 
-    for (const [name, version, peers] of [
-      ['vue', '3.5.0', {}],
-      ['legacy', '1.0.0', { vue: '>=2' }],
-    ] as const) {
+    const packages = {
+      vue: { version: '3.5.0' },
+      legacy: { version: '1.0.0', peerDependencies: { vue: '>=2' } },
+      ...Object.fromEntries(occupied.map((name) => [name, { version: '1.0.0' }])),
+    };
+    for (const [name, packageManifest] of Object.entries(packages)) {
       for (const directory of [join(root, 'fixtures', name), join(root, 'node_modules', name)]) {
         await mkdir(directory, { recursive: true });
         await writeFile(
           join(directory, 'package.json'),
-          JSON.stringify({ name, version, main: 'index.js', peerDependencies: peers }),
+          JSON.stringify({ name, main: 'index.js', ...packageManifest }),
         );
-        await writeFile(join(directory, 'index.js'), 'module.exports = {};');
+        const code =
+          name === 'legacy'
+            ? 'exports.version = require("vue").version;'
+            : 'exports.version = ' + JSON.stringify(packageManifest.version) + ';';
+        await writeFile(join(directory, 'index.js'), code);
       }
     }
     await writeFile(
@@ -188,7 +212,9 @@ it('prepares a real npm alias from imported options and reuses it offline after 
       JSON.stringify({
         name: 'real-install-host',
         private: true,
-        dependencies: { vue: 'file:fixtures/vue', legacy: 'file:fixtures/legacy' },
+        dependencies: Object.fromEntries(
+          Object.keys(packages).map((name) => [name, 'file:fixtures/' + name]),
+        ),
       }),
     );
     await writeFile(
@@ -206,7 +232,7 @@ it('prepares a real npm alias from imported options and reuses it offline after 
 
     const options = {
       dependencies: ['legacy'],
-      peerOverrides: { legacy: { vue: '^2' } },
+      peerOverrides: { legacy: { vue: version.includes('-') ? version : '^2' } },
       aliasPrefix: 'compat-',
       packageManager: 'npm' as const,
       registry,
@@ -227,16 +253,16 @@ it('prepares a real npm alias from imported options and reuses it offline after 
     expect(exit, report + error).toBe(0);
     expect(JSON.parse(report).installation).toMatchObject({
       success: true,
-      installed: ['compat-vue2'],
+      installed: [alias],
       failed: [],
     });
     const installed = JSON.parse(
-      await readFile(join(root, 'node_modules/compat-vue2/package.json'), 'utf8'),
+      await readFile(join(root, 'node_modules', alias, 'package.json'), 'utf8'),
     );
-    expect(installed).toMatchObject({ name: 'vue', version: '2.7.16' });
-    expect(
-      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies['compat-vue2'],
-    ).toBe('npm:vue@2.7.16');
+    expect(installed).toMatchObject({ name: 'vue', version });
+    expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies[alias]).toBe(
+      'npm:vue@' + version,
+    );
     const importer = await realpath(join(root, 'node_modules/legacy/index.js'));
 
     const before = await Promise.all(
@@ -249,8 +275,31 @@ it('prepares a real npm alias from imported options and reuses it offline after 
     );
     const requestCount = requests;
     const offline = await createResolver({ ...options, projectRoot: root, offline: true });
-    expect(offline.resolveModule('vue', importer)).toBe('compat-vue2');
+    expect(offline.resolveModule('vue', importer)).toBe(alias);
     expect(offline.getInstallResult()).toBeNull();
+    if (version.includes('+')) {
+      const entry = join(root, 'entry.mjs');
+      await writeFile(entry, 'export { version } from "legacy";');
+      await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [depsConflictResolverVitePlugin({ ...options, offline: true, ssr: 'auto' })],
+        build: {
+          ssr: entry,
+          commonjsOptions: { include: [/node_modules/, /fixtures/] },
+          rollupOptions: { output: { entryFileNames: 'entry.mjs' } },
+        },
+      });
+      const built = await import(pathToFileURL(join(root, 'dist/entry.mjs')).href);
+      expect(built.version).toBe(version);
+    }
+    for (const name of occupied) {
+      const occupant = JSON.parse(
+        await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8'),
+      );
+      expect(occupant).toMatchObject({ name, version: '1.0.0' });
+    }
     expect(requests).toBe(requestCount);
     expect(
       await Promise.all(
@@ -263,4 +312,18 @@ it('prepares a real npm alias from imported options and reuses it offline after 
     });
     await rm(root, { recursive: true, force: true });
   }
-}, 30_000);
+}
+
+it.each([
+  { version: '2.7.16', occupied: [], alias: 'compat-vue2' },
+  {
+    version: '2.7.16+20260101',
+    occupied: ['compat-vue2'],
+    alias: 'compat-vue-2-7-16-20260101',
+  },
+  {
+    version: '2.7.0-Beta.1',
+    occupied: ['compat-vue2', 'compat-vue-2-7-0-beta-1'],
+    alias: 'compat-vue2-2',
+  },
+])('prepares and reuses $alias offline after a frozen npm install', verifyAliasInstall, 30_000);

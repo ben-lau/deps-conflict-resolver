@@ -1940,7 +1940,7 @@ export class DependencyAnalyzer {
 
     // 否则添加后缀直到找到唯一名称
     // 使用更完整的版本号作为后缀
-    const versionSuffix = version.replace(/\./g, '-');
+    const versionSuffix = version.toLowerCase().replace(/[^a-z0-9-]/g, '-');
     const nameWithVersion = `${this.options.aliasPrefix}${packageName.replace(/^@/, '').replace(/\//g, '-')}-${versionSuffix}`;
 
     if (!existingNames.has(nameWithVersion)) {
