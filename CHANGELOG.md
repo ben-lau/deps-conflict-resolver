@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.2...v1.7.3) (2027-03-27)
+
+
+### Bug Fixes
+
+* **core:** isolate resolver and plugin logging ([e6575cb](https://github.com/ben-lau/deps-conflict-resolver/commit/e6575cb2669c3ea16f6752d08ca892bea8e9aff7))
+
+
+### Performance
+
+* reduce published size with shared chunks ([14901ef](https://github.com/ben-lau/deps-conflict-resolver/commit/14901efa687506018b702c798876298ad7c962cf))
+
 ## [1.7.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.1...v1.7.2) (2027-03-25)
 
 
