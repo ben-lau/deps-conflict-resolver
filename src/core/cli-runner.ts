@@ -16,8 +16,8 @@ interface CliOutput {
 const HELP = [
   'Usage: deps-conflict-resolver <doctor|init|prepare> [packages...] [options]',
   '',
-  'doctor   Analyze without installing; scans runtime dependencies when none are selected.',
-  'init     Preview a minimal resolver config from installed packages, offline.',
+  'doctor   Analyze without installing. Omit the entry list to scan runtime dependencies.',
+  'init     Preview resolver options offline. Omit the entry list to discover entries.',
   'prepare  Analyze and install verified aliases for the listed packages.',
   '',
   'Options:',
@@ -236,16 +236,12 @@ export async function runCli(
             'Suggested resolver options\n' + JSON.stringify(suggestedConfig, null, 2) + '\n',
           );
         output.stdout(
-          [
-            'Review the suggested entries and keep any existing includeRedirects and excludeRedirects rules.',
-            'Check the reviewed config with deps-conflict-resolver doctor --config <options.json> --offline --strict.',
-            'If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict, then rerun doctor.',
-            'Resolve any reported errors and verify a build with the same config, using offline: true and strict: true.',
-            '',
-          ].join('\n'),
+          'Review this config and pass it via --config to deps-conflict-resolver doctor --offline --strict for the same project.\n' +
+            'Resolve any reported errors and verify a build with this config, using offline: true and strict: true.\n',
         );
       } else if (command === 'init') {
-        output.stdout('No entry packages were suggested from the installed manifests.\n');
+        output.stdout('No entry packages were suggested.\n');
+        if (outputConfig) output.stdout('No config file was written.\n');
       }
       if (report.timings) output.stdout(JSON.stringify(report.timings, null, 2) + '\n');
     }

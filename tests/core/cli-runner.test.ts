@@ -282,7 +282,7 @@ describe('doctor and prepare commands', () => {
 
   it('guides init with a minimal offline configuration and only writes a new file on request', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch');
-    const config = join(root, 'legacy-deps.json');
+    const config = join(root, 'legacy deps.json');
     expect(await runCli(['init', '--root', root, '--json'], output)).toBe(0);
     expect(JSON.parse(stdout)).toMatchObject({
       suggestedConfig: { dependencies: ['legacy'] },
@@ -291,16 +291,16 @@ describe('doctor and prepare commands', () => {
     stdout = '';
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(0);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ dependencies: ['legacy'] });
-    expect(stdout).toContain('doctor --config <options.json> --offline --strict');
-    expect(stdout).toContain('prepare --config <options.json> --strict');
-    expect(stdout).toContain('verify a build with the same config');
+    expect(stdout).toContain(`Wrote resolver options to ${config}`);
+    expect(stdout).toContain('doctor --offline --strict');
     expect(stdout).toContain('offline: true and strict: true');
+    expect(stdout).not.toContain('<options.json>');
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(1);
     expect(stderr).toContain('EEXIST');
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('preserves explicit redirect rules and explains unresolved errors in init', async () => {
+  it('keeps configured entries and redirect rules while reporting unresolved errors in init', async () => {
     writeAlias();
     writeFileSync(
       join(root, 'node_modules/legacy/package.json'),
@@ -312,25 +312,40 @@ describe('doctor and prepare commands', () => {
     );
     const config = join(root, 'resolver.json');
     const suggested = join(root, 'suggested.json');
-    const redirectRules = {
+    const configured = {
+      dependencies: ['legacy', 'vue'],
+      aliasPrefix: 'local-',
+      peerOverrides: { legacy: { vue: '^2' } },
       includeRedirects: { vue: ['legacy-widget'] },
       excludeRedirects: { vue: ['modern-widget'] },
     };
-    writeFileSync(config, JSON.stringify(redirectRules));
+    writeFileSync(config, JSON.stringify(configured));
     expect(
       await runCli(
-        ['init', 'legacy', '--root', root, '--config', config, '--write-config', suggested],
+        ['init', '--root', root, '--config', config, '--write-config', suggested],
         output,
       ),
     ).toBe(0);
-    expect(JSON.parse(readFileSync(suggested, 'utf8'))).toEqual({
-      dependencies: ['legacy'],
-      ...redirectRules,
-    });
+    expect(JSON.parse(readFileSync(suggested, 'utf8'))).toEqual(configured);
     expect(stdout).toContain('1 active aliases');
     expect(stdout).toContain('[PEER_NOT_DECLARED] runtime');
-    expect(stdout).toContain('keep any existing includeRedirects and excludeRedirects rules');
     expect(stdout).toContain('Resolve any reported errors');
+  });
+
+  it('reports no config write when init is given an explicit empty entry list', async () => {
+    const config = join(root, 'resolver.json');
+    const suggested = join(root, 'suggested.json');
+    writeFileSync(config, JSON.stringify({ dependencies: [] }));
+
+    expect(
+      await runCli(
+        ['init', '--root', root, '--config', config, '--write-config', suggested],
+        output,
+      ),
+    ).toBe(0);
+    expect(stdout).toContain('Analyzed 0 dependencies');
+    expect(stdout).toContain('No config file was written.');
+    expect(existsSync(suggested)).toBe(false);
   });
 
   it.each(['doctor', 'init'])(

@@ -2,7 +2,7 @@ import type { AnalysisResult, ResolverDiagnostic } from '../types';
 
 const prepare =
   'Run deps-conflict-resolver prepare --strict with the same entry packages or configuration.';
-const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
+const actions: Record<ResolverDiagnostic['code'], string> = {
   PROJECT_STATE_CHANGED: 'Wait for the current dependency preparation to finish, then retry.',
   DEPENDENCY_NOT_FOUND:
     'Install the project dependencies and check the entry package name and project root.',
@@ -46,11 +46,10 @@ const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
 export function diagnoseNextSteps(diagnostics: readonly ResolverDiagnostic[]) {
   const seen = new Set<string>();
   return diagnostics.flatMap(({ code, packageName }) => {
-    const message = actions[code];
     const key = code + '\0' + packageName;
-    if (!message || seen.has(key)) return [];
+    if (seen.has(key)) return [];
     seen.add(key);
-    return [{ code, packageName, message }];
+    return [{ code, packageName, message: actions[code] }];
   });
 }
 

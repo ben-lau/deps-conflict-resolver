@@ -168,7 +168,7 @@ module.exports = {
 
 Pass `--config` to import that object. The CLI accepts JSON, an ESM `export default`, or a CommonJS `module.exports`. Options set to `undefined` are treated as omitted. Positional package names and CLI flags override the corresponding options from the file. Relative paths passed in `--config`, `--root`, or `projectRoot` are resolved from the CLI's working directory. To anchor `projectRoot` to the module, build an absolute path with `require('node:path').resolve(__dirname, '..')` in the module.
 
-Use `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` to troubleshoot the installed tree. Add `--json` for a version 1 report with planned aliases, active aliases, diagnostics, and installation outcomes. `actions` lists each suggestion once per diagnostic code and package name. `diagnostics` retains the full details. With no entry packages on the command line or in the options file, `doctor` scans the project's `dependencies` and installed `optionalDependencies`, skipping npm alias declarations.
+Use `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` to troubleshoot the installed tree. Add `--json` for a version 1 report with planned aliases, active aliases, diagnostics, and installation outcomes. `actions` lists each suggestion once per diagnostic code and package name. `diagnostics` retains the full details. When package names and the `dependencies` option are both omitted, `doctor` scans the project's `dependencies` and installed `optionalDependencies`, skipping npm alias declarations.
 
 When aliases are missing or need updating, run `pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict` with the same entries. Online preparation uses the package manager to update the manifest and lockfile. It stops before installing when analysis finds a blocking error.
 
@@ -200,13 +200,13 @@ module.exports = {
 
 ### Preview Entry Configuration
 
-If you are unsure which entries to configure, `init` suggests them from installed manifests and explicit `peerOverrides`. Pass an existing config via `--config` to carry its `includeRedirects` and `excludeRedirects` rules into the suggestions. Use `--write-config` to save the suggestions as a new JSON file.
+`init` uses package names from the command line first, then the configured `dependencies` list, including `[]`. With both omitted, it suggests entries from installed manifests and explicit `peerOverrides`. Pass an existing config via `--config` to carry its `aliasPrefix`, `peerOverrides`, `includeRedirects`, and `excludeRedirects` into the suggestions. Use `--write-config` to save a suggestion with entries to a new JSON file.
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
 ```
 
-Review the suggested entries and explicit redirect rules. Run `doctor --config ./legacy-deps.json --offline --strict` to check the installed tree, then verify a build with the same config.
+Once the file is written, review the suggested entries and explicit redirect rules. Run `doctor --config ./legacy-deps.json --offline --strict` to check the installed tree, then verify a build with the same config.
 
 If you used the preview, replace `preparedPlan: true` in your build configuration with `offline: true` and use the standard `prepare --strict` command. The release package includes the migration note. [Changelog](./CHANGELOG.md#preview-migration)
 
