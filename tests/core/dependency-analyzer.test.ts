@@ -2134,7 +2134,7 @@ describe('DependencyAnalyzer Alias Detection', () => {
       const analyzePeerConflicts = (
         analyzer as unknown as {
           analyzePeerConflicts: (
-            peerDepsMap: Map<string, { path: string[]; requiredRange: string }[]>,
+            peerDepsMap: Map<string, { ownerPath: string; request: DependencyPath }[]>,
           ) => Promise<
             Array<{
               packageName: string;
@@ -2154,8 +2154,14 @@ describe('DependencyAnalyzer Alias Detection', () => {
         [
           'vue',
           [
-            { path: ['element-ui'], requiredRange: '^2.5.0' },
-            { path: ['vue-router'], requiredRange: '^3.0.0' },
+            {
+              ownerPath: '/test/project',
+              request: { path: ['element-ui'], requiredRange: '^2.5.0' },
+            },
+            {
+              ownerPath: '/test/project',
+              request: { path: ['vue-router'], requiredRange: '^3.0.0' },
+            },
           ],
         ],
       ]);

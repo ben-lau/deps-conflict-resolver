@@ -131,6 +131,11 @@ interface PlannedPeerRequests {
   redirected: readonly DependencyPath[];
 }
 
+interface EntryPeerRequest {
+  request: DependencyPath;
+  ownerPath: string;
+}
+
 interface AliasScopeTarget {
   packageName: string;
   aliasVersion: string;
@@ -534,21 +539,20 @@ export class DependencyAnalyzer {
    * 注意：虽然只收集第一层的 peer 依赖用于冲突检测和别名安装，
    * 但依赖树仍然会被完整构建，用于后续的重定向判断
    */
-  private collectFirstLevelPeerDependencies(): Map<string, DependencyPath[]> {
-    const peerDepsMap = new Map<string, DependencyPath[]>();
+  private collectFirstLevelPeerDependencies(): Map<string, EntryPeerRequest[]> {
+    const peerDepsMap = new Map<string, EntryPeerRequest[]>();
     const collectPeers = (
       effectivePeers: ReadonlyMap<string, EffectivePeerEntry>,
-      path: string[],
-      packagePath?: string,
+      { path, ownerPath }: { path: string[]; ownerPath: string },
+      packagePath: string,
     ) => {
       for (const [peerName, { range: peerRange, optional }] of effectivePeers) {
         if (optional) continue;
 
         const existing = peerDepsMap.get(peerName) ?? [];
         existing.push({
-          path,
-          requiredRange: peerRange,
-          ...(packagePath ? { packagePath } : {}),
+          request: { path, requiredRange: peerRange, packagePath },
+          ownerPath,
         });
         peerDepsMap.set(peerName, existing);
         logger.debug(
@@ -562,7 +566,7 @@ export class DependencyAnalyzer {
         const peers =
           this.dependencyGraph!.nodes.get(packagePath)?.peerDependenciesByName.get(name);
         if (!peers) continue;
-        for (const { path } of requests) collectPeers(peers, path, packagePath);
+        for (const request of requests) collectPeers(peers, request, packagePath);
       }
     }
 
@@ -577,59 +581,36 @@ export class DependencyAnalyzer {
    */
   private isSatisfiedByOwningWorkspace(
     packageName: string,
-    request: DependencyPath,
+    { request, ownerPath }: EntryPeerRequest,
     resolvedRange: string,
   ): boolean {
-    if (request.path.length <= 1 || !request.packagePath) {
-      return false;
-    }
+    const graph = this.dependencyGraph!;
+    const host = canonicalPath(this.options.projectRoot);
+    const owner = canonicalPath(ownerPath);
+    if (owner === host || !request.packagePath) return false;
+    const entry = graph.nodes.get(request.packagePath);
+    const provider = entry && this.findGraphChildNode(entry, packageName);
+    if (!provider || !matchesProvider(provider.manifest, packageName, resolvedRange)) return false;
 
-    let currentDir = this.options.projectRoot;
-    const declaringAncestors: string[] = [];
-    for (let index = 0; index < request.path.length - 1; index++) {
-      const segment = request.path[index]!;
-      const ancestorPath = findPackagePath(segment, currentDir);
-      if (!ancestorPath) {
-        return false;
-      }
-      const canonicalAncestor = canonicalPath(ancestorPath);
-      this.watchFiles.add(join(canonicalAncestor, 'package.json'));
-      const ancestorManifest = readPackageJsonCached(canonicalAncestor);
-      if (ancestorManifest) {
-        const declaredSpec = getRuntimeDependencySpec(ancestorManifest, packageName);
-        if (typeof declaredSpec === 'string') {
-          const npmAlias = parseNpmAlias(declaredSpec);
-          if (!npmAlias || npmAlias[0] === packageName) {
-            declaringAncestors.push(canonicalAncestor);
-          }
+    // The displayed path represents one route to this owner. Check every
+    // installed ownership edge, including shared ancestors reached by cycles.
+    const pending = [owner];
+    const visited = new Set([host]);
+    while (pending.length > 0) {
+      const directory = pending.pop()!;
+      if (visited.has(directory)) continue;
+      visited.add(directory);
+      const declared = getRuntimeDependencySpec(readPackageJsonCached(directory), packageName);
+      if (typeof declared === 'string') {
+        const alias = parseNpmAlias(declared);
+        if (!alias || alias[0] === packageName) {
+          const resolved = findPackagePath(packageName, directory);
+          if (resolved && canonicalPath(resolved) === provider.id) return true;
         }
       }
-      currentDir = canonicalAncestor;
+      for (const { from } of graph.workspaceParents.get(directory) ?? []) pending.push(from);
     }
-
-    if (declaringAncestors.length === 0) {
-      return false;
-    }
-
-    const { packagePath: installedPath, pkgJson: installedManifest } = this.resolvePackageJson(
-      packageName,
-      request.packagePath,
-    );
-    if (!installedPath || !installedManifest?.version) {
-      return false;
-    }
-    if (installedManifest.name && installedManifest.name !== packageName) {
-      return false;
-    }
-    if (!satisfies(installedManifest.version, resolvedRange)) {
-      return false;
-    }
-
-    const canonicalInstalled = canonicalPath(installedPath);
-    return declaringAncestors.some((ancestorDir) => {
-      const ancestorResolved = findPackagePath(packageName, ancestorDir);
-      return ancestorResolved !== null && canonicalPath(ancestorResolved) === canonicalInstalled;
-    });
+    return false;
   }
 
   /**
@@ -637,7 +618,7 @@ export class DependencyAnalyzer {
    * 只有当主工程已安装某个依赖，且 peerDeps 要求的版本不兼容时，才需要别名
    */
   private analyzePeerConflicts(
-    peerDepsMap: Map<string, DependencyPath[]>,
+    peerDepsMap: Map<string, EntryPeerRequest[]>,
     missingFirstLevelPeers?: Array<{
       packageName: string;
       requiredRange: string;
@@ -646,7 +627,8 @@ export class DependencyAnalyzer {
   ): PeerConflict[] {
     const conflicts: PeerConflict[] = [];
 
-    for (const [packageName, requestedBy] of peerDepsMap) {
+    for (const [packageName, entries] of peerDepsMap) {
+      const requestedBy = entries.map(({ request }) => request);
       // 仅当主工程声明了该 peer 包时，才认为“主工程版本”有意义并允许自动安装别名。
       // 否则：即使 node_modules 可 resolve 到该包（例如 pnpm peer/hoist 带来的间接可见），也应当视为“未声明”，只提示 missing，不触发安装。
       const isDeclared = this.isDeclaredInMainProject(packageName);
@@ -660,7 +642,8 @@ export class DependencyAnalyzer {
       const undeclaredRequests: DependencyPath[] = [];
       const rangesByImporter = new Map<string, Set<string>>();
 
-      for (const request of requestedBy) {
+      for (const entry of entries) {
+        const { request } = entry;
         const { range: resolvedRange } = resolveDependencyRequirement(
           packageName,
           request.requiredRange,
@@ -687,7 +670,7 @@ export class DependencyAnalyzer {
         }
 
         if (mainVersion && satisfies(mainVersion, resolvedRange)) continue;
-        if (!isDeclared && this.isSatisfiedByOwningWorkspace(packageName, request, resolvedRange))
+        if (!isDeclared && this.isSatisfiedByOwningWorkspace(packageName, entry, resolvedRange))
           continue;
         conflictingRanges.push({ ...request, requiredRange: resolvedRange });
         if (!isDeclared) undeclaredRequests.push(request);

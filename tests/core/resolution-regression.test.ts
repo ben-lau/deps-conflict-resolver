@@ -2898,4 +2898,65 @@ describe('resolution correctness with installed packages', () => {
       ResolutionError,
     );
   });
+
+  it.each(['owned', 'shadowed', 'unrelated'])(
+    'resolves workspace peer ownership across cyclic routes in either manifest order: %s',
+    async (layout) => {
+      const manifest = { name: 'host', workspaces: ['packages/*'] };
+      const root = project(manifest);
+      const writeWorkspace = (name: string, dependencies: Record<string, string>) => {
+        const directory = join(root, 'packages', name);
+        mkdirSync(join(directory, 'node_modules'), { recursive: true });
+        writeFileSync(
+          join(directory, 'package.json'),
+          JSON.stringify({ name, version: '1.0.0', dependencies }),
+        );
+        return directory;
+      };
+      const left = writeWorkspace('left', { ui: 'workspace:*' });
+      const right = writeWorkspace('right', {
+        ui: 'workspace:*',
+        ...(layout !== 'unrelated' && { runtime: '^3' }),
+      });
+      const ui = writeWorkspace('ui', { legacy: '1.0.0', left: 'workspace:*' });
+      const unrelated = writeWorkspace('unrelated', { runtime: '^3' });
+      pkg(root, 'runtime', { version: '3.5.0' });
+      pkg(ui, 'legacy', { peerDependencies: { runtime: '^3' } });
+      if (layout === 'shadowed') pkg(right, 'runtime', { version: '3.5.0' });
+      for (const [directory, name] of [
+        [left, 'left'],
+        [right, 'right'],
+        [unrelated, 'unrelated'],
+      ] as const) {
+        symlinkSync(directory, join(root, 'node_modules', name), 'junction');
+      }
+      for (const owner of [left, right])
+        symlinkSync(ui, join(owner, 'node_modules/ui'), 'junction');
+      symlinkSync(left, join(ui, 'node_modules/left'), 'junction');
+
+      const options = { ...baseOptions(root, ['legacy']), offline: true, strict: true };
+      for (const entries of [
+        ['left', 'right', 'unrelated'],
+        ['right', 'left', 'unrelated'],
+      ]) {
+        writeFileSync(
+          join(root, 'package.json'),
+          JSON.stringify({
+            ...manifest,
+            dependencies: Object.fromEntries(entries.map((name) => [name, 'workspace:*'])),
+          }),
+        );
+        const resolver = createResolver(options);
+        if (layout === 'owned') {
+          expect((await resolver).getDiagnostics()).toEqual([]);
+        } else {
+          await expect(resolver).rejects.toMatchObject({
+            diagnostics: [
+              expect.objectContaining({ code: 'PEER_NOT_DECLARED', packageName: 'runtime' }),
+            ],
+          });
+        }
+      }
+    },
+  );
 });
