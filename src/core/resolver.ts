@@ -28,7 +28,7 @@ import {
 } from '../utils/dependency-inputs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { createEnvironmentDetector } from './environment-detector';
+import { createEnvironmentDetector, type EnvironmentDetector } from './environment-detector';
 import { createDependencyAnalyzer } from './dependency-analyzer';
 import { createAliasManager, AliasManager } from './alias-manager';
 import { createPackageInstaller, PackageInstaller } from './package-installer';
@@ -258,6 +258,7 @@ export class DepsConflictResolver {
   private async resolveOptions(
     userOptions: DepsConflictResolverOptions,
     projectRoot: string,
+    environment: EnvironmentDetector,
   ): Promise<ResolvedOptions> {
     const {
       packageManager: configuredManager,
@@ -265,9 +266,6 @@ export class DepsConflictResolver {
       peerOverrides,
     } = userOptions;
     const offline = userOptions.offline === true;
-    // 创建环境检测器
-    const environment = createEnvironmentDetector(projectRoot);
-
     let packageManager: 'npm' | 'yarn' | 'pnpm';
     if (!configuredManager || configuredManager === 'auto') {
       const detected = environment.getDetectionResult();
@@ -488,8 +486,9 @@ export class DepsConflictResolver {
     } catch {
       /* Retain the validated root. */
     }
+    const environment = createEnvironmentDetector(physicalRoot);
     this.options = await this.metrics.measureAsync('environment', () =>
-      this.resolveOptions(this.userOptions, physicalRoot),
+      this.resolveOptions(this.userOptions, physicalRoot, environment),
     );
 
     // 设置日志级别
@@ -507,7 +506,7 @@ export class DepsConflictResolver {
 
     const onAnalysisComplete = this.hooks.onAnalysisComplete;
     const candidate = onAnalysisComplete
-      ? await this.notifyAnalysisComplete(this.preparation, onAnalysisComplete)
+      ? await this.notifyAnalysisComplete(this.preparation, onAnalysisComplete, environment)
       : undefined;
 
     const preparation = this.preparation;
@@ -515,7 +514,7 @@ export class DepsConflictResolver {
       // Keep the lock through installation and publication.
       await withProjectPreparation(
         preparation,
-        (markChanged) => this.prepareInitialSnapshot(markChanged, analysis, watch),
+        (markChanged) => this.prepareInitialSnapshot(markChanged, environment, analysis, watch),
         this.observer,
         this.options.autoInstall ? 'write' : 'read',
         this.trackLockWait,
@@ -553,14 +552,17 @@ export class DepsConflictResolver {
   private async notifyAnalysisComplete(
     preparation: ProjectPreparation,
     hook: NonNullable<PluginHooks['onAnalysisComplete']>,
+    environment: EnvironmentDetector,
   ): Promise<AnalysisSnapshot | undefined> {
+    const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
     const { result, candidate } = await withProjectPreparation(
       preparation,
       async () => {
         const key = inputKey(this.options);
-        if (key === undefined) return { result: (await this.analyzeCurrent()).result };
+        if (key === undefined)
+          return { result: (await this.analyzeCurrent({ registryClient })).result };
         const inputs = new DependencyInputs();
-        const analysis = await inputs.record(() => this.analyzeCurrent());
+        const analysis = await inputs.record(() => this.analyzeCurrent({ registryClient }));
         const { result: analysisResult } = analysis;
         const reusable =
           inputs.reusable && analysisResult.aliasMappings.every(({ installSpec }) => !installSpec);
@@ -585,11 +587,12 @@ export class DepsConflictResolver {
 
   private async prepareInitialSnapshot(
     markChanged: () => void,
+    environment: EnvironmentDetector,
     candidate?: AnalysisSnapshot,
     watch?: WatchCapture,
   ): Promise<void> {
     try {
-      const registryClient = new NpmRegistryClient(this.metrics, this.options);
+      const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
       this.setAnalysis(
         candidate &&
           candidate.revision === this.preparation?.revision &&

@@ -5,7 +5,7 @@ import { currentDependencyInputs } from '../utils/dependency-inputs';
 import { LruCache } from '../utils/lru-cache';
 import type { PreparationMetrics } from '../utils/preparation-metrics';
 import { loadNpmrcSettings, registryToken } from './npmrc-settings';
-import { loadYarnRegistrySettings } from './yarnrc-settings';
+import { createEnvironmentDetector } from './environment-detector';
 
 const logger = createLogger('npm-registry');
 
@@ -142,7 +142,6 @@ export class NpmRegistryClient implements RegistryClient {
   private readonly manifestCache = new LruCache<string, PackageJson>({ maxEntries: 200 });
 
   private npmSettings?: Promise<ReadonlyMap<string, string>>;
-  private yarnSettings?: ReturnType<typeof loadYarnRegistrySettings>;
 
   constructor(
     private readonly metrics?: PreparationMetrics,
@@ -150,6 +149,9 @@ export class NpmRegistryClient implements RegistryClient {
       ResolvedOptions,
       'projectRoot' | 'packageManager' | 'registryOverride'
     >,
+    private readonly environment = project?.packageManager === 'yarn'
+      ? createEnvironmentDetector(project.projectRoot)
+      : undefined,
   ) {}
 
   private async endpoint(packageName: string, registry: string, version?: string) {
@@ -157,7 +159,7 @@ export class NpmRegistryClient implements RegistryClient {
     currentDependencyInputs()?.invalidate();
     const yarn =
       this.project?.packageManager === 'yarn'
-        ? await (this.yarnSettings ??= loadYarnRegistrySettings(this.project.projectRoot))
+        ? await this.environment?.getYarnRegistrySettings()
         : undefined;
     if (!yarn && this.project) {
       this.npmSettings ??= loadNpmrcSettings(this.project.projectRoot, this.project.packageManager);
