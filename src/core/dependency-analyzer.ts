@@ -129,6 +129,7 @@ type PeerCompatibility = 'compatible' | 'unresolved' | 'consumer-mismatch';
 interface PlannedPeerRequests {
   all: readonly DependencyPath[];
   redirected: readonly DependencyPath[];
+  sharedImporterRanges: ReadonlyMap<string, readonly string[]>;
 }
 
 interface EntryPeerRequest {
@@ -872,9 +873,17 @@ export class DependencyAnalyzer {
     // 收集所有冲突包的名称
     const allConflictPackageNames = aliasNeeded.map((c) => c.packageName);
     for (const { packageName, requests } of aliasNeeded) {
+      const sharedImporterRanges = new Map<string, string[]>();
+      for (const group of groupRequestsByImporter(requests)) {
+        const importer = group[0]?.packagePath;
+        if (!importer || group.length < 2) continue;
+        const ranges = [...new Set(group.map(({ requiredRange }) => requiredRange))];
+        if (ranges.length > 1) sharedImporterRanges.set(importer, ranges);
+      }
       this.peerAliasRequests.set(packageName, {
         all: requests,
         redirected: this.getRedirectedPeerRequests(packageName, requests),
+        sharedImporterRanges,
       });
     }
 
@@ -2087,13 +2096,24 @@ export class DependencyAnalyzer {
     const rootSet = new Set(rootIds);
     const visited = new Set<string>();
     const collected: Array<{ name: string; path: string }> = [];
-    const excludedPaths: string[] = [];
     const inheritedMismatches: string[] = [];
     const stack = [...rootSet];
+    const incompatibleImporters = new Set<string>();
+    if (target) {
+      const sharedImporters = this.peerAliasRequests.get(target.packageName)?.sharedImporterRanges;
+      for (const [path, ranges] of sharedImporters ?? []) {
+        if (ranges.some((range) => isValidRange(range) && !satisfies(target.aliasVersion, range))) {
+          incompatibleImporters.add(path);
+        }
+      }
+    }
+    // A nested importer can inherit an enclosing alias by path even when
+    // there is no graph edge. Preserve its negative scope either way.
+    const excludedPaths = [...incompatibleImporters];
 
     while (stack.length > 0) {
       const nodeId = stack.pop();
-      if (!nodeId || visited.has(nodeId)) continue;
+      if (!nodeId || visited.has(nodeId) || incompatibleImporters.has(nodeId)) continue;
       visited.add(nodeId);
 
       const node = graph.nodes.get(nodeId);
