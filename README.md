@@ -38,7 +38,7 @@ pnpm add deps-conflict-resolver -D
 
 ## 使用方法
 
-将 `dependencies` 设为需要隔离的入口包。已有兼容 alias 时，可以用下面的离线严格配置直接构建。首次缺少 alias 或需要更换版本时，在宿主目录运行 `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict`，把包名替换为你的入口包并提交生成的清单和锁文件。
+将 `dependencies` 设为需要隔离的入口包。下面的离线严格配置会复用已安装的兼容 alias，并检查未解决的 peer。缺少 alias 或需要更换版本时，在宿主目录运行 `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict`，把包名替换为你的入口包并提交生成的清单和锁文件。用 `doctor --offline --strict` 排查剩余错误。
 
 ### Vite
 

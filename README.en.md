@@ -38,7 +38,7 @@ pnpm add deps-conflict-resolver -D
 
 ## Usage
 
-Set `dependencies` to the entry packages that need an isolated peer version. If compatible aliases are already installed, build with the offline strict configuration below. When you need to install or update aliases, run `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict` from the host project, substituting your entry package. Commit the resulting manifest and lockfile changes.
+Set `dependencies` to the entry packages that need an isolated peer version. The offline strict examples below reuse installed compatible aliases and check for unresolved peers. When you need to install or update aliases, run `pnpm exec deps-conflict-resolver prepare legacy-vue2-library --strict` from the host project, substituting your entry package. Commit the resulting manifest and lockfile changes. Use `doctor --offline --strict` to investigate any remaining errors.
 
 ### Vite
 

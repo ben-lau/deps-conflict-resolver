@@ -108,6 +108,48 @@ describe('doctor and prepare commands', () => {
     );
   });
 
+  it('prints identical repair suggestions once while keeping each consumer diagnostic', async () => {
+    writeAlias();
+    const fixtures = {
+      legacy: {
+        dependencies: { first: '1.0.0', second: '1.0.0' },
+        peerDependencies: { vue: '^2' },
+      },
+      first: { peerDependencies: { runtime: '^1' } },
+      second: { peerDependencies: { runtime: '^1' } },
+      runtime: { version: '2.0.0' },
+    };
+    for (const [name, manifest] of Object.entries(fixtures)) {
+      const directory = join(root, 'node_modules', name);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(
+        join(directory, 'package.json'),
+        JSON.stringify({ name, version: '1.0.0', ...manifest }),
+      );
+    }
+
+    const args = ['doctor', 'legacy', '--root', root, '--offline'];
+    expect(await runCli([...args, '--json'], output)).toBe(0);
+    const report = JSON.parse(stdout);
+    const code = 'TRANSITIVE_PEER_CONFLICT';
+    expect(report.diagnostics).toMatchObject([
+      { code, packageName: 'runtime', requestedBy: ['legacy>first'] },
+      { code, packageName: 'runtime', requestedBy: ['legacy>second'] },
+    ]);
+    expect(report.actions).toMatchObject([
+      { code, packageName: 'runtime' },
+      { code, packageName: 'runtime' },
+    ]);
+
+    stdout = '';
+    expect(await runCli(args, output)).toBe(0);
+    expect(stdout).toContain(`[${code}] legacy>first requires runtime@^1`);
+    expect(stdout).toContain(`[${code}] legacy>second requires runtime@^1`);
+    expect(
+      stdout.split('\n').filter((line) => line.startsWith(`  runtime [${code}]`)),
+    ).toHaveLength(1);
+  });
+
   it('shows the installed provider for each undeclared peer request and summarizes it once', async () => {
     const entries = { compatible: '1.2.0', incompatible: '2.0.0', absent: undefined };
     const peerRequests = Object.entries(entries).map(([name, version]) => {
@@ -252,6 +294,22 @@ describe('doctor and prepare commands', () => {
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(1);
     expect(stderr).toContain('EEXIST');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('explains that init suggestions still need unresolved errors addressed before strict builds', async () => {
+    writeAlias();
+    writeFileSync(
+      join(root, 'node_modules/legacy/package.json'),
+      JSON.stringify({
+        name: 'legacy',
+        version: '1.0.0',
+        peerDependencies: { vue: '^2', runtime: '^1' },
+      }),
+    );
+    expect(await runCli(['init', 'legacy', '--root', root], output)).toBe(0);
+    expect(stdout).toContain('1 active aliases');
+    expect(stdout).toContain('[PEER_NOT_DECLARED] runtime');
+    expect(stdout).toContain('Resolve any reported errors before using these options');
   });
 
   it.each(['doctor', 'init'])(

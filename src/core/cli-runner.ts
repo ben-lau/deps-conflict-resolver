@@ -226,11 +226,10 @@ export async function runCli(
           );
         }
       }
-      for (const action of report.actions) {
-        output.stdout(
-          '  ' + action.packageName + ' [' + action.code + '] ' + action.message + '\n',
-        );
-      }
+      const actionLines = report.actions.map(
+        ({ packageName, code, message }) => `  ${packageName} [${code}] ${message}\n`,
+      );
+      for (const line of new Set(actionLines)) output.stdout(line);
       if (suggestedConfig) {
         if (writtenConfig) output.stdout('Wrote resolver options to ' + writtenConfig + '\n');
         else
@@ -238,7 +237,7 @@ export async function runCli(
             'Suggested resolver options\n' + JSON.stringify(suggestedConfig, null, 2) + '\n',
           );
         output.stdout(
-          'Use these options in the bundler with offline: true and strict: true. If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict first.\n',
+          'If aliases are missing or need updating, run deps-conflict-resolver prepare --config <options.json> --strict. Resolve any reported errors before using these options with offline: true and strict: true in the bundler.\n',
         );
       } else if (command === 'init') {
         output.stdout(
