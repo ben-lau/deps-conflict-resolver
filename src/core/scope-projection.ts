@@ -1,5 +1,5 @@
 import type { PackageJson } from '../types';
-import { canonicalPath, findPackagePath, findPackagePathsInScope } from '../utils/fs';
+import { canonicalPath, findMatchingPackagePaths, findPackagePath } from '../utils/fs';
 import { isValidRange, isValidVersion, rangesIntersect, satisfies } from '../utils/semver';
 import {
   declaredDependencies,
@@ -312,7 +312,9 @@ export function collectScopeRequestNames(
     // Host requests can enter the same physical scope under a name that was
     // never configured as an entry for peer conflict analysis.
     const candidates = Object.keys(declared).filter((request) => !conflicts.has(request));
-    for (const [request, path] of findPackagePathsInScope(candidates, projectRoot, affected)) {
+    for (const [request, path] of findMatchingPackagePaths(candidates, projectRoot, (_, physical) =>
+      affected.has(physical),
+    )) {
       const requests = hostRequests.get(path) ?? [];
       requests.push(request);
       hostRequests.set(path, requests);

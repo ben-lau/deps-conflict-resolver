@@ -9,7 +9,7 @@ type Probe = (path: string) => Value;
 export interface PackageLookups {
   paths: Map<string, string>;
   missing: Map<string, 'directory' | 'manifest'>;
-  /** Recheck declared requests that could join a prepared scope. */
+  /** Recheck package lookups that could affect the prepared resolution. */
   scopeChecks?: Array<() => string | undefined>;
 }
 
