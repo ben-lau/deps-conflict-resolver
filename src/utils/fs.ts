@@ -221,67 +221,36 @@ export function findPackagePath(
   // Directory-wide negative answers are valid for one preparation pass.
   const lookupDirectories =
     (currentDependencyInputs() ?? scope) ? caches.lookupDirectories : undefined;
-  try {
-    // 使用 createRequire 创建一个基于 baseDir 的 require 函数
-    // 这样可以正确处理 ESM 和 CJS，以及各种包管理器的依赖结构
-    let localRequire = requireCache.get(baseDir);
-    if (!localRequire) {
-      const baseUrl = pathToFileURL(join(baseDir, 'package.json')).href;
-      localRequire = createRequire(baseUrl);
-      requireCache.set(baseDir, localRequire);
-    }
-
-    const lookupPaths = localRequire.resolve.paths?.(metadataRequest);
-    if (lookupPaths) {
-      let visible = findSelfPackagePath(packageName, baseDir, caches);
-      if (trace && visible) trace.manifest = join(visible, 'package.json');
-      if (!visible) {
-        for (const directory of lookupPaths) {
-          visible = findPackageInLookupDirectory(
-            directory,
-            metadataRequest,
-            lookupDirectories,
-            metrics,
-            trace,
-            lookups?.missing,
-          );
-          if (visible) break;
-        }
-      }
-      const resolved = visible ? canonicalPath(visible, caches) : null;
-      if (lookups && visible && resolved && caches.canonicalPathCache.get(visible)?.real)
-        lookups.paths.set(visible, resolved);
-      // Do not fall back to require.resolve on a miss: it can still return a
-      // deleted link's old store directory from Node's private path cache.
-      packagePathCache.set(cacheKey, resolved);
-      return resolved;
-    }
-
-    // Retain the existing adapter fallback for resolvers without lookup paths.
-    currentDependencyInputs()?.invalidate();
-    const pkgJsonPath = localRequire.resolve(metadataRequest);
-    if (trace) trace.manifest = pkgJsonPath;
-    const resolved = dirname(pkgJsonPath);
-    packagePathCache.set(cacheKey, resolved);
-    return resolved;
-  } catch {
-    // 如果 require.resolve 失败，回退到手动查找
-    // 这处理了一些边缘情况，比如包没有正确导出 package.json
-    const visible = findPackagePathFallback(
-      metadataRequest,
-      baseDir,
-      lookupDirectories,
-      metrics,
-      trace,
-      lookups?.missing,
-    );
-    if (visible && lookups) {
-      const physical = canonicalPath(visible, caches);
-      if (caches.canonicalPathCache.get(visible)?.real) lookups.paths.set(visible, physical);
-    }
-    packagePathCache.set(cacheKey, visible);
-    return visible;
+  let localRequire = requireCache.get(baseDir);
+  if (!localRequire) {
+    const baseUrl = pathToFileURL(join(baseDir, 'package.json')).href;
+    localRequire = createRequire(baseUrl);
+    requireCache.set(baseDir, localRequire);
   }
+
+  // Node supplies the search order. Checking the current filesystem avoids
+  // reusing the cached target of a removed or redirected install slot.
+  const lookupPaths = localRequire.resolve.paths(metadataRequest) ?? [];
+  let visible = findSelfPackagePath(packageName, baseDir, caches);
+  if (trace && visible) trace.manifest = join(visible, 'package.json');
+  if (!visible) {
+    for (const directory of lookupPaths) {
+      visible = findPackageInLookupDirectory(
+        directory,
+        metadataRequest,
+        lookupDirectories,
+        metrics,
+        trace,
+        lookups?.missing,
+      );
+      if (visible) break;
+    }
+  }
+  const resolved = visible ? canonicalPath(visible, caches) : null;
+  if (lookups && visible && resolved && caches.canonicalPathCache.get(visible)?.real)
+    lookups.paths.set(visible, resolved);
+  packagePathCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 function findSelfPackagePath(
@@ -297,33 +266,6 @@ function findSelfPackagePath(
       ? directory
       : null;
   }
-  return null;
-}
-
-/**
- * 回退的包路径查找方法
- * 当 require.resolve 失败时使用（例如包没有导出 package.json）
- */
-function findPackagePathFallback(
-  metadataRequest: string,
-  baseDir: string,
-  lookupDirectories: LookupDirectoryCache | undefined,
-  metrics: PreparationMetrics | undefined,
-  trace: PackageLookupTrace | undefined,
-  missing: PackageLookups['missing'] | undefined,
-): string | null {
-  for (const dir of iterateParentDirs(baseDir)) {
-    const candidate = findPackageInLookupDirectory(
-      join(dir, 'node_modules'),
-      metadataRequest,
-      lookupDirectories,
-      metrics,
-      trace,
-      missing,
-    );
-    if (candidate) return candidate;
-  }
-
   return null;
 }
 
