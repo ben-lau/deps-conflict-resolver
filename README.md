@@ -220,7 +220,7 @@ pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --
 
 `doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
 
-在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 和 `_authToken`，以及现代 Yarn 的 `npmScopes`、`npmRegistries` 和对应的 `npmAuthToken` 或 `npmAuthIdent`。凭据支持环境变量插值。查询只向匹配的 registry 发送凭据，含凭据的请求会拒绝重定向。
+在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 和 `_authToken`，以及现代 Yarn 的 `npmScopes`、`npmRegistries` 和对应的 `npmAuthToken` 或 `npmAuthIdent`。凭据从当前进程读取插值变量，并绑定到声明时的源地址。含凭据的查询会拒绝重定向。现代 Yarn 的 HTTP 源须匹配 `unsafeHttpWhitelist`，支持主机名、`*.example.com` 形式和 `*`。
 
 Vite 的 ssr='auto' 会把受影响的包和有效 alias 加入 ssr.noExternal，开发时也将它们加入 SSR 预构建并使用相同的 alias 解析规则，使 CommonJS 的 require 和 ESM 的 import 都能重定向。默认 ssr='manual'，由使用者配置。已有 noExternal=true 和 SSR 预构建配置会合并保留。显式 ssr.external 仍遵循 Vite 自身的优先级；需要自动重定向时，应避免同时外置这些包或禁用 SSR 预构建。
 

@@ -7,7 +7,7 @@ const DEFAULT_YARN_REGISTRY = 'https://registry.yarnpkg.com';
 
 interface Credential {
   value: string;
-  registry?: string;
+  registry: string;
 }
 
 interface RegistrySettings {
@@ -32,24 +32,41 @@ function stringValue(value: unknown, setting: string): string | null | undefined
 }
 
 function expandEnvironment(value: string, setting: string): string {
-  return value.replace(
-    /\\(\$|\\)|\$\{([^}:-]+)(?:(:-|-)([^}]*))?\}/g,
-    (
-      _match,
-      escaped: string | undefined,
-      name: string | undefined,
-      operator: string | undefined,
-      fallback: string | undefined,
-    ) => {
-      if (escaped !== undefined) return escaped;
-      const environment = process.env[name!];
-      if (environment !== undefined && (environment !== '' || operator !== ':-')) {
-        return environment;
+  const stack: Array<{ prefix: string; replacement?: string; active: boolean }> = [];
+  const markers = /\\([\\$}])|\$\{([a-zA-Z_]\w*)(:-|-|(?=\}))|\$\{|\}/g;
+  const invalid = 'Invalid environment variable expansion in Yarn setting ' + setting;
+  let output = '';
+  let cursor = 0;
+  let active = true;
+  for (const match of value.matchAll(markers)) {
+    const [marker, escaped, name, operator] = match;
+    output += value.slice(cursor, match.index);
+    cursor = match.index + marker.length;
+    if (escaped) {
+      output += escaped;
+    } else if (name) {
+      const env: string | undefined = active ? process.env[name] : undefined;
+      const replacement: string | undefined = operator === ':-' && env === '' ? undefined : env;
+      if (active && replacement === undefined && !operator) {
+        throw new Error('Missing environment variable ' + name + ' in Yarn setting ' + setting);
       }
-      if (fallback !== undefined) return fallback;
-      throw new Error('Missing environment variable ' + name + ' in Yarn setting ' + setting);
-    },
-  );
+      stack.push({ prefix: output, replacement, active });
+      output = '';
+      active = active && replacement === undefined;
+    } else if (marker === '${') {
+      throw new Error(invalid);
+    } else {
+      const frame = stack.pop();
+      if (frame) {
+        output = frame.prefix + (frame.replacement ?? output);
+        active = frame.active;
+      } else {
+        output += marker;
+      }
+    }
+  }
+  if (stack.length > 0) throw new Error(invalid);
+  return output + value.slice(cursor);
 }
 
 function registryAddress(value: string): string {
@@ -73,7 +90,7 @@ function registryAddress(value: string): string {
 function mergeSettings(
   previous: RegistrySettings,
   fields: Record<string, unknown>,
-  fallbackRegistry?: string,
+  fallbackRegistry: string,
 ): RegistrySettings {
   const server = stringValue(fields.npmRegistryServer, 'npmRegistryServer');
   const registry =
@@ -85,11 +102,8 @@ function mergeSettings(
   const bindTo = registry ?? fallbackRegistry;
   const credential = (value: unknown, inherited: Credential | undefined, setting: string) => {
     const parsed = stringValue(value, setting);
-    if (parsed === undefined) {
-      // Once a credential has an endpoint, a nearer config can replace it
-      // but changing the registry alone cannot send it to a different path.
-      return inherited && { value: inherited.value, registry: inherited.registry ?? bindTo };
-    }
+    // A registry override can change routing without changing credential ownership.
+    if (parsed === undefined) return inherited;
     return parsed ? { value: parsed, registry: bindTo } : undefined;
   };
   const alwaysAuth = fields.npmAlwaysAuth;
@@ -105,7 +119,7 @@ function mergeSettings(
 }
 
 function credentialValue(credential: Credential | undefined, registry: string, setting: string) {
-  if (credential && (credential.registry === undefined || credential.registry === registry)) {
+  if (credential?.registry === registry) {
     return expandEnvironment(credential.value, setting);
   }
   return undefined;
@@ -126,6 +140,34 @@ function authorizationFor(settings: RegistrySettings | undefined, registry: stri
   return undefined;
 }
 
+function readHttpWhitelist(value: unknown): string[] {
+  if (value === undefined) return [];
+  const entries: unknown = typeof value === 'string' ? value.split(',') : value;
+  if (!Array.isArray(entries)) throw new Error('Invalid Yarn setting unsafeHttpWhitelist');
+  return entries
+    .map((entry) => {
+      if (typeof entry !== 'string') throw new Error('Invalid Yarn setting unsafeHttpWhitelist');
+      return expandEnvironment(entry, 'unsafeHttpWhitelist').trim();
+    })
+    .filter(Boolean);
+}
+
+function assertHttpAllowed(hostname: string, whitelist: string[]): void {
+  // Interpret only the supported hostname patterns before granting HTTP access.
+  if (whitelist.some((host) => !/^(?:\*|(?:\*\.)?[-\w.]+|\[[\da-f:.]+\])$/i.test(host))) {
+    throw new Error('Unsupported hostname pattern in Yarn unsafeHttpWhitelist');
+  }
+  const allowed = whitelist.some(
+    (host) =>
+      host === hostname ||
+      host === '*' ||
+      (host.startsWith('*.') && hostname.length >= host.length && hostname.endsWith(host.slice(1))),
+  );
+  if (!allowed) {
+    throw new Error('Yarn registry uses HTTP without matching unsafeHttpWhitelist: ' + hostname);
+  }
+}
+
 export async function loadYarnRegistrySettings(projectRoot: string) {
   const directories = [...iterateParentDirs(projectRoot)];
   let manager: string | undefined;
@@ -139,7 +181,12 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
   const configuredFilename = process.env.YARN_RC_FILENAME;
   const filename = configuredFilename?.length ? configuredFilename : '.yarnrc.yml';
   const files = directories.map((dir) => join(dir, filename)).filter(fileExists);
-  if (!major && files.length === 0) return undefined;
+  if (!major && files.length === 0) {
+    const lockfile = directories.map((dir) => join(dir, 'yarn.lock')).find(fileExists);
+    if (!lockfile || !/^__metadata:[ \t]*\r?$/m.test(await observedReadTextAsync(lockfile))) {
+      return undefined;
+    }
+  }
   const home = process.env.HOME ?? process.env.USERPROFILE;
   if (home) {
     const file = join(home, filename);
@@ -149,6 +196,7 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
   let global: RegistrySettings = {};
   const scopes = new Map<string, RegistrySettings>();
   const registries = new Map<string, RegistrySettings>();
+  let allowedHttpHosts: string[] = [];
   // Apply home and ancestor settings before the project's nearest settings.
   for (let index = files.length - 1; index >= 0; index--) {
     const file = files[index]!;
@@ -159,7 +207,8 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
       throw new Error('Unable to read Yarn registry settings from ' + file);
     }
     const fields = settingsMap(contents, filename);
-    global = mergeSettings(global, fields);
+    global = mergeSettings(global, fields, DEFAULT_YARN_REGISTRY);
+    allowedHttpHosts.push(...readHttpWhitelist(fields.unsafeHttpWhitelist));
     if (fields.npmScopes === null) scopes.clear();
     if (fields.npmRegistries === null) registries.clear();
     for (const [name, scope] of Object.entries(settingsMap(fields.npmScopes, 'npmScopes'))) {
@@ -167,7 +216,11 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
       else {
         scopes.set(
           name,
-          mergeSettings(scopes.get(name) ?? {}, settingsMap(scope, 'npmScopes'), global.registry),
+          mergeSettings(
+            scopes.get(name) ?? {},
+            settingsMap(scope, 'npmScopes'),
+            global.registry ?? DEFAULT_YARN_REGISTRY,
+          ),
         );
       }
     }
@@ -179,7 +232,7 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
       else {
         registries.set(
           key,
-          mergeSettings(registries.get(key) ?? {}, settingsMap(config, 'npmRegistries')),
+          mergeSettings(registries.get(key) ?? {}, settingsMap(config, 'npmRegistries'), key),
         );
       }
     }
@@ -190,14 +243,22 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
     YARN_NPM_AUTH_TOKEN,
     YARN_NPM_AUTH_IDENT,
     YARN_NPM_ALWAYS_AUTH,
+    YARN_UNSAFE_HTTP_WHITELIST,
   } = process.env;
-  global = mergeSettings(global, {
-    npmRegistryServer: YARN_NPM_REGISTRY_SERVER,
-    npmAuthToken: YARN_NPM_AUTH_TOKEN,
-    npmAuthIdent: YARN_NPM_AUTH_IDENT,
-    npmAlwaysAuth:
-      YARN_NPM_ALWAYS_AUTH === undefined ? undefined : /^(true|1)$/i.test(YARN_NPM_ALWAYS_AUTH),
-  });
+  global = mergeSettings(
+    global,
+    {
+      npmRegistryServer: YARN_NPM_REGISTRY_SERVER,
+      npmAuthToken: YARN_NPM_AUTH_TOKEN,
+      npmAuthIdent: YARN_NPM_AUTH_IDENT,
+      npmAlwaysAuth:
+        YARN_NPM_ALWAYS_AUTH === undefined ? undefined : /^(true|1)$/i.test(YARN_NPM_ALWAYS_AUTH),
+    },
+    DEFAULT_YARN_REGISTRY,
+  );
+  if (YARN_UNSAFE_HTTP_WHITELIST !== undefined) {
+    allowedHttpHosts = readHttpWhitelist(YARN_UNSAFE_HTTP_WHITELIST);
+  }
   const defaultRegistry = global.registry ?? DEFAULT_YARN_REGISTRY;
   return {
     defaultRegistry,
@@ -205,14 +266,19 @@ export async function loadYarnRegistrySettings(projectRoot: string) {
       const scoped = scope ? scopes.get(scope) : undefined;
       const scopeRegistry = scoped?.registry ?? defaultRegistry;
       const registry = override === undefined ? scopeRegistry : registryAddress(override);
-      const matchingRegistry =
-        registries.get(registry) ?? registries.get(registry.replace(/^https?:/, ''));
+      const { protocol, hostname } = new URL(registry);
+      if (protocol === 'http:') assertHttpAllowed(hostname, allowedHttpHosts);
+      const withoutProtocol = registry.replace(/^https?:/, '');
+      const authRegistry = registries.has(registry) ? registry : withoutProtocol;
+      const matchingRegistry = registries.get(authRegistry);
       const settings = matchingRegistry ?? (registry === defaultRegistry ? global : undefined);
       const scopedAuthorization =
         registry === scopeRegistry ? authorizationFor(scoped, registry) : undefined;
       const authorization =
         scopedAuthorization ??
-        (scope || settings?.alwaysAuth ? authorizationFor(settings, registry) : undefined);
+        (scope || settings?.alwaysAuth
+          ? authorizationFor(settings, matchingRegistry ? authRegistry : registry)
+          : undefined);
       return { registry, authorization };
     },
   };

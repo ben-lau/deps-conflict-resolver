@@ -14,6 +14,7 @@ const logger = createLogger('environment-detector');
  */
 export class EnvironmentDetector {
   private detectionResult: PackageManagerDetectionResult | null = null;
+  private yarnSettings?: ReturnType<typeof loadYarnRegistrySettings>;
 
   constructor(private readonly projectRoot: string) {}
 
@@ -22,6 +23,10 @@ export class EnvironmentDetector {
    */
   async getRegistryForPackageManager(packageManager: PackageManagerType): Promise<string> {
     return this.detectRegistry(packageManager);
+  }
+
+  getYarnRegistrySettings(): ReturnType<typeof loadYarnRegistrySettings> {
+    return (this.yarnSettings ??= loadYarnRegistrySettings(this.projectRoot));
   }
 
   /**
@@ -109,11 +114,11 @@ export class EnvironmentDetector {
     const defaultRegistry = DEFAULT_NPM_REGISTRY;
     if (packageManager === 'yarn') {
       try {
-        const yarn = await loadYarnRegistrySettings(this.projectRoot);
+        const yarn = await this.getYarnRegistrySettings();
         if (yarn) return yarn.defaultRegistry;
       } catch {
-        // Keep local-only preparation usable. The metadata client checks the
-        // Yarn configuration again before making any network request.
+        // Local-only preparation can continue. The metadata client sees the
+        // same configuration error if it needs to fetch a version.
         return defaultRegistry;
       }
     }

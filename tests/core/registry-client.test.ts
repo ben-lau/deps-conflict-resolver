@@ -18,6 +18,16 @@ describe('NpmRegistryClient', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    for (const name of [
+      'YARN_RC_FILENAME',
+      'YARN_NPM_REGISTRY_SERVER',
+      'YARN_NPM_AUTH_TOKEN',
+      'YARN_NPM_AUTH_IDENT',
+      'YARN_NPM_ALWAYS_AUTH',
+      'YARN_UNSAFE_HTTP_WHITELIST',
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
     client = new NpmRegistryClient();
   });
 
@@ -93,9 +103,6 @@ describe('NpmRegistryClient', () => {
     const root = mkdtempSync(join(tmpdir(), 'deps-yarn-scoped-registry-'));
     try {
       vi.stubEnv('HOME', root);
-      vi.stubEnv('YARN_RC_FILENAME', undefined);
-      vi.stubEnv('YARN_NPM_REGISTRY_SERVER', undefined);
-      vi.stubEnv('YARN_NPM_AUTH_TOKEN', undefined);
       vi.stubEnv('DCR_YARN_REGISTRY_TOKEN', 'scope-token');
       writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@4.5.1"}');
       writeFileSync(join(root, '.npmrc'), '@team:registry=https://ignored.test\n');
@@ -174,8 +181,6 @@ describe('NpmRegistryClient', () => {
     try {
       vi.stubEnv('HOME', root);
       vi.stubEnv('YARN_RC_FILENAME', '.registry.yml');
-      vi.stubEnv('YARN_NPM_REGISTRY_SERVER', undefined);
-      vi.stubEnv('YARN_NPM_AUTH_TOKEN', undefined);
       const child = join(root, 'workspace');
       mkdirSync(child);
       writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@4.5.1"}');
@@ -214,10 +219,146 @@ describe('NpmRegistryClient', () => {
     }
   });
 
+  it('keeps Yarn credentials for the implicit default bound to that registry', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'deps-yarn-default-auth-'));
+    try {
+      vi.stubEnv('HOME', home);
+      const projectRoot = join(home, 'project');
+      mkdirSync(projectRoot);
+      writeFileSync(
+        join(home, '.yarnrc.yml'),
+        'npmAlwaysAuth: true\nnpmAuthToken: fixture-global\nnpmScopes:\n  team:\n    npmAuthToken: fixture-team\n',
+      );
+      writeFileSync(
+        join(projectRoot, '.yarnrc.yml'),
+        'npmRegistryServer: https://registry.test/other/\n',
+      );
+      mockFetch.mockImplementation(async () => Response.json({ versions: { '1.0.0': {} } }));
+      const yarn = new NpmRegistryClient(undefined, { projectRoot, packageManager: 'yarn' });
+      await yarn.fetchAllVersions('runtime', DEFAULT_NPM_REGISTRY);
+      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      expect(
+        mockFetch.mock.calls.map(([url, options]) => [
+          url,
+          new Headers(options.headers).get('Authorization'),
+        ]),
+      ).toEqual([
+        ['https://registry.test/other/runtime', null],
+        ['https://registry.test/other/@team%2Fruntime', null],
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  it('requires the modern Yarn HTTP whitelist before querying an HTTP registry', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-transport-'));
+    try {
+      vi.stubEnv('HOME', root);
+      const file = join(root, '.yarnrc.yml');
+      const config =
+        'npmScopes:\n  team:\n    npmRegistryServer: http://127.0.0.1:8931/team/\n    npmAuthToken: fixture-token\n';
+      mockFetch.mockImplementation(async () => Response.json({ versions: { '1.0.0': {} } }));
+      const options = { projectRoot: root, packageManager: 'yarn' as const };
+      for (const whitelist of [
+        '',
+        'unsafeHttpWhitelist: [different.test]\n',
+        "unsafeHttpWhitelist: ['*', '!127.0.0.1']\n",
+      ]) {
+        writeFileSync(file, config + whitelist);
+        const blocked = new NpmRegistryClient(undefined, options);
+        await expect(
+          blocked.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY),
+        ).rejects.toThrow('unsafeHttpWhitelist');
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      writeFileSync(file, config + 'unsafeHttpWhitelist: [127.0.0.1]\n');
+      const allowed = new NpmRegistryClient(undefined, options);
+      await allowed.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://127.0.0.1:8931/team/@team%2Fruntime',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer fixture-token' }),
+          redirect: 'error',
+        }),
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('finds a user Yarn config for a project identified by a modern lockfile', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-lockfile-'));
+    try {
+      const home = join(root, 'home');
+      const projectRoot = join(root, 'project');
+      mkdirSync(home);
+      mkdirSync(projectRoot);
+      vi.stubEnv('HOME', home);
+      writeFileSync(join(projectRoot, 'yarn.lock'), '__metadata:\n  version: 8\n');
+      writeFileSync(
+        join(home, '.yarnrc.yml'),
+        'npmScopes:\n  team:\n    npmRegistryServer: https://registry.test/team/\n    npmAuthToken: fixture-token\n',
+      );
+      mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
+      const yarn = new NpmRegistryClient(undefined, { projectRoot, packageManager: 'yarn' });
+      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://registry.test/team/@team%2Fruntime',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer fixture-token' }),
+        }),
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it.each([true, false])(
+    'expands nested Yarn token fallbacks (use primary: %s)',
+    async (primary) => {
+      const root = mkdtempSync(join(tmpdir(), 'deps-yarn-token-fallback-'));
+      try {
+        vi.stubEnv('HOME', root);
+        vi.stubEnv('DCR_YARN_PRIMARY_TOKEN', primary ? 'primary-token' : '');
+        vi.stubEnv('DCR_YARN_FALLBACK_TOKEN', primary ? undefined : 'fallback-token');
+        writeFileSync(
+          join(root, '.yarnrc.yml'),
+          'npmScopes:\n  team:\n    npmRegistryServer: https://registry.test/team/\n    npmAuthToken: ${DCR_YARN_PRIMARY_TOKEN:-${DCR_YARN_FALLBACK_TOKEN}}\n',
+        );
+        mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
+        const yarn = new NpmRegistryClient(undefined, {
+          projectRoot: root,
+          packageManager: 'yarn',
+        });
+        await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+        expect(mockFetch).toHaveBeenCalledWith(
+          'https://registry.test/team/@team%2Fruntime',
+          expect.objectContaining({
+            headers: expect.objectContaining({
+              Authorization: primary ? 'Bearer primary-token' : 'Bearer fallback-token',
+            }),
+          }),
+        );
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it('keeps Yarn Classic routing when a legacy project has a modern Yarn config file', async () => {
     const root = mkdtempSync(join(tmpdir(), 'deps-yarn-classic-rc-'));
     try {
       vi.stubEnv('HOME', root);
+      for (const setting of [
+        'npm_config_userconfig',
+        'NPM_CONFIG_USERCONFIG',
+        'npm_config_globalconfig',
+        'NPM_CONFIG_GLOBALCONFIG',
+      ]) {
+        vi.stubEnv(setting, join(root, 'isolated.npmrc'));
+      }
       writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@1.22.22"}');
       writeFileSync(
         join(root, '.yarnrc.yml'),
@@ -246,7 +387,6 @@ describe('NpmRegistryClient', () => {
     const root = mkdtempSync(join(tmpdir(), 'deps-yarn-missing-token-'));
     try {
       vi.stubEnv('HOME', root);
-      vi.stubEnv('YARN_RC_FILENAME', undefined);
       vi.stubEnv('DCR_YARN_REQUIRED_TOKEN', undefined);
       writeFileSync(
         join(root, '.yarnrc.yml'),
