@@ -29,7 +29,7 @@ import { planSsrPolicy, readSsrSettings, type SsrPolicy } from './ssr-policy';
 import { InstalledProviderWatch } from './installed-provider-watch';
 import { escapeRegex } from '../../utils/regex';
 import { isPathLikeRequest, isVirtualModuleRequest } from '../../utils/module-request';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 
 const logger = createLogger('vite-plugin');
 const VITE_LOG_LEVELS = {
@@ -677,9 +677,10 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           return null;
         const build = getResolverBuild(resolver);
         const redirect = build.redirect(source, importer);
-        const verify = build.peerProviderCheck(source, importer);
+        const verifyPeer = build.peerProviderCheck(source, importer);
+        const verifyAlias = configured?.command === 'build' ? redirect?.verify : undefined;
         const resolved = redirect?.target;
-        if (!resolved && !verify) return null;
+        if (!resolved && !verifyPeer) return null;
         if (resolved && options.debug && (configured?.logLevel ?? 'info') === 'info') {
           configured?.logger.info(
             `[${PLUGIN_NAME}] [DEBUG] Redirecting ${source} -> ${resolved} (from ${importer ?? 'entry'})`,
@@ -696,12 +697,15 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           ...resolveOptions,
           skipSelf: true,
         }).then((result) => {
-          if (verify) {
+          if (verifyPeer || verifyAlias) {
             // The CommonJS plugin can return a proxy for an already resolved file.
             const commonjs = result?.meta?.commonjs as { resolved?: { id?: unknown } } | undefined;
             const file = commonjs?.resolved?.id;
             const id = typeof file === 'string' ? file : result?.id;
-            verify(peerProviderSource(id, this.environment), Boolean(result?.external));
+            const external = Boolean(result?.external);
+            // A bare external ID delegates file resolution to the runtime.
+            if (verifyAlias && id !== undefined && (!external || isAbsolute(id))) verifyAlias(id);
+            verifyPeer?.(peerProviderSource(id, this.environment), external);
           }
           if (!result && resolved) throw new Error('Cannot resolve active alias: ' + resolved);
           return result;

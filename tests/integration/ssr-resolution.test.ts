@@ -4,6 +4,8 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  realpathSync,
+  existsSync,
   rmSync,
   renameSync,
   symlinkSync,
@@ -11,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, createServer, resolveConfig, type UserConfig } from 'vite';
+import { build, createServer, normalizePath, resolveConfig, type UserConfig } from 'vite';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 
 const roots: string[] = [];
@@ -893,4 +895,56 @@ describe('SSR alias resolution', () => {
       }
     },
   );
+});
+
+function buildStrictSsr(root: string, entry: string, config: UserConfig) {
+  return build({
+    ...config,
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [
+      depsConflictResolverVitePlugin({
+        dependencies: ['legacy'],
+        offline: true,
+        strict: true,
+        ssr: 'auto',
+      }),
+    ],
+    build: { ...config.build, ssr: entry, outDir: join(root, 'dist'), minify: false },
+  });
+}
+
+describe('SSR build alias providers', () => {
+  it.each([false, true])('rejects a remapped alias file (external=%s)', async (external) => {
+    const { root, entry } = fixture();
+    const wrongEntry = realpathSync(join(root, 'node_modules/vue/index.js'));
+    const replacement = normalizePath(wrongEntry);
+    const compilation = buildStrictSsr(root, entry, {
+      resolve: { alias: { vue2: replacement } },
+      build: { rollupOptions: { external: external ? [replacement] : [] } },
+    });
+    await expect(compilation).rejects.toThrow(
+      /PEER_PROVIDER_MISMATCH.*"vue".*Expected vue@2\.7\.16.*resolved to vue@3\.0\.0/s,
+    );
+    const importer = realpathSync(join(root, 'node_modules/legacy/index.js'));
+    await expect(compilation).rejects.toThrow(normalizePath(importer));
+    await expect(compilation).rejects.toThrow(realpathSync(join(root, 'node_modules/vue2')));
+    await expect(compilation).rejects.toThrow(wrongEntry);
+    expect(existsSync(join(root, 'dist/entry.js'))).toBe(false);
+  });
+
+  it('preserves a verified alias as a bare runtime external', async () => {
+    const { root, entry } = fixture();
+    await buildStrictSsr(root, entry, { ssr: { external: ['vue2'] } });
+    const output = join(root, 'dist/entry.js');
+    expect(readFileSync(output, 'utf8')).toMatch(/from ["']vue2["']/);
+    const result = await import(pathToFileURL(output).href);
+    expect(result).toMatchObject({
+      runtimeVersion: '2.7.16',
+      hostVersion: '3.0.0',
+      shared: true,
+      isolated: true,
+    });
+  });
 });
