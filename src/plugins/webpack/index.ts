@@ -324,12 +324,12 @@ class CompilerResolution {
         // Webpack can return a module directly (e.g. a resolve.alias=false
         // stub) and skip afterResolve. Check only redirects still outstanding.
         const ExternalModule = compiler.webpack?.ExternalModule;
-        for (const [{ dependencies }, { alias }] of pending) {
+        for (const [{ dependencies, ignoredModule }, { alias }] of pending) {
           if (!alias) continue;
           const dependency = dependencies[0];
           const module = dependency && compilation.moduleGraph.getModule(dependency);
-          // Native resolution errors and explicit ignores do not select a provider.
-          if (!module) continue;
+          // IgnorePlugin marks ignored entries. Webpack may share their module.
+          if (!module || ignoredModule?.identifier() === module.identifier()) continue;
           // Explicit externals delegate loading to the runtime.
           if (ExternalModule && module instanceof ExternalModule) continue;
           verifyAlias(factory, alias, (module as NormalModule).resource ?? module.identifier());

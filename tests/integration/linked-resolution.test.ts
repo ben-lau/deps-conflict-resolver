@@ -228,16 +228,16 @@ async function bundle(
 async function webpackBundle(
   app: string,
   options: PluginConfig,
-  config: Pick<webpack.Configuration, 'resolve' | 'externals' | 'plugins'>,
+  config: Pick<webpack.Configuration, 'context' | 'entry' | 'resolve' | 'externals' | 'plugins'>,
 ): Promise<unknown> {
   const outDir = join(app, 'dist');
   const compiler = webpack({
     context: app,
     mode: 'development',
     target: 'node',
-    entry: './entry.cjs',
+    entry: { entry: './entry.cjs' },
     ...config,
-    output: { path: outDir, filename: 'entry.cjs', library: { type: 'commonjs2' } },
+    output: { path: outDir, filename: '[name].cjs', library: { type: 'commonjs2' } },
     plugins: [new DepsConflictResolverWebpackPlugin(options), ...(config.plugins ?? [])],
   });
   try {
@@ -331,6 +331,23 @@ describe('webpack ignored aliases', () => {
     await expect(compilation).rejects.toThrow(/Module not found:.*absent/s);
     await expect(compilation).rejects.not.toThrow(/PEER_PROVIDER_MISMATCH/);
     expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(true);
+  });
+
+  it('allows multiple redirected entries explicitly ignored by webpack', async () => {
+    const app = fixture(true, '');
+
+    await expect(
+      webpackBundle(
+        app,
+        { ...options, projectRoot: app },
+        {
+          context: join(app, '../packages/legacy'),
+          entry: { entry: 'vue', feature: 'vue/feature' },
+          plugins: [new webpack.IgnorePlugin({ resourceRegExp: /^vue2(?:\/feature)?$/ })],
+        },
+      ),
+    ).resolves.toEqual({});
+    expect(existsSync(join(app, 'dist/feature.cjs'))).toBe(true);
   });
 
   it('allows an explicit hook to redirect to an ignored module', async () => {
