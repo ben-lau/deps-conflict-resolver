@@ -1,5 +1,5 @@
-import type { AliasMapping, PackageJson } from '../types';
-import { canonicalPath, findPackagePath } from '../utils/fs';
+import type { PackageJson } from '../types';
+import { canonicalPath, findPackagePath, probePackageLookups } from '../utils/fs';
 import { isValidRange, isValidVersion, rangesIntersect, satisfies } from '../utils/semver';
 import {
   declaredDependencies,
@@ -12,7 +12,13 @@ import {
   getInstalledDependencyRequirements,
   type InstalledDependencyGraph,
 } from './dependency-graph';
-import type { AliasGroup, PhysicalPeerRequest, PlannedAlias } from './planning-types';
+import type {
+  AliasGroup,
+  AliasScopeRequests,
+  PhysicalPeerRequest,
+  PlannedAlias,
+  ScopeRequestNames,
+} from './planning-types';
 import type { ScopeOptions } from './scope-matcher';
 import { createDirectoryScopeMatcher } from './scope-paths';
 
@@ -290,32 +296,29 @@ export function getRedirectedPeerRequests(
   );
 }
 
-// Keep SSR request names with the analysis mapping without extending the public report.
-const additionalAliasRequests = new WeakMap<AliasMapping, readonly string[]>();
-
-export function getAdditionalAliasRequests(mapping: AliasMapping): readonly string[] {
-  return additionalAliasRequests.get(mapping) ?? [];
-}
-
 /** Record alternate incoming requests from the chosen graph scopes before alias peer links are added. */
-export function recordScopeRequestNames(
+export function collectScopeRequestNames(
   graph: InstalledDependencyGraph,
   plans: readonly PlannedAlias[],
   conflictPackages: readonly string[],
-  host?: { projectRoot: string; manifest: PackageJson },
-): void {
-  if (plans.length === 0) return;
+  projectRoot: string,
+  manifest: PackageJson | null,
+): AliasScopeRequests {
   const conflicts = new Set(conflictPackages);
-  let hostRequests: Map<string, string[]> | undefined;
-  if (host) {
-    hostRequests = new Map();
+  const hostRequests = new Map<string, string[]>();
+  if (manifest && plans.some(({ mapping }) => mapping.importerPaths.length > 0)) {
     const affected = new Set(plans.flatMap(({ mapping }) => mapping.importerPaths));
-    const { projectRoot, manifest } = host;
     const declared = Object.assign(declaredDependencies(manifest), manifest.peerDependencies);
     // Host requests can enter the same physical scope under a name that was
     // never configured as an entry for peer conflict analysis.
-    for (const request of Object.keys(declared)) {
-      if (conflicts.has(request)) continue;
+    const candidates = probePackageLookups(() =>
+      Object.keys(declared).filter((request) => {
+        if (conflicts.has(request)) return false;
+        const path = findPackagePath(request, projectRoot);
+        return path !== null && affected.has(path);
+      }),
+    );
+    for (const request of candidates) {
       const path = findPackagePath(request, projectRoot);
       if (path === null || !affected.has(path)) continue;
       const requests = hostRequests.get(path) ?? [];
@@ -323,18 +326,33 @@ export function recordScopeRequestNames(
       hostRequests.set(path, requests);
     }
   }
-  for (const { mapping } of plans) {
+
+  const scopeRequests = new Map<string, ScopeRequestNames>();
+  for (const { mapping, consumers } of plans) {
     const importers = new Set(mapping.importerPaths);
-    const names = new Set<string>();
+    const entries = new Set(consumers.map(({ packagePath }) => packagePath));
+    const hostEntries = new Set<string>();
+    const hostDependencies = new Set<string>();
+    const transitive = new Set<string>();
     // A request participates when both endpoints belong to the physical scope.
     for (const path of importers) {
-      const requests = hostRequests?.get(path);
-      if (requests) for (const request of requests) names.add(request);
+      const requests = hostRequests.get(path);
+      if (requests) {
+        const incoming = entries.has(path) ? hostEntries : hostDependencies;
+        for (const request of requests) incoming.add(request);
+      }
       for (const [request, child] of graph.nodes.get(path)?.resolvedChildren ?? []) {
-        if (importers.has(child) && !conflicts.has(request)) names.add(request);
+        if (importers.has(child) && !conflicts.has(request)) transitive.add(request);
       }
     }
-    for (const name of mapping.allDependents) names.delete(name);
-    if (names.size > 0) additionalAliasRequests.set(mapping, [...names]);
+    for (const name of mapping.allDependents) transitive.delete(name);
+    if (hostEntries.size > 0 || hostDependencies.size > 0 || transitive.size > 0) {
+      scopeRequests.set(mapping.aliasName, {
+        hostEntries: [...hostEntries],
+        hostDependencies: [...hostDependencies],
+        transitive: [...transitive],
+      });
+    }
   }
+  return scopeRequests;
 }

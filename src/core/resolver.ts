@@ -28,7 +28,11 @@ import { createEnvironmentDetector, type EnvironmentDetector } from './environme
 import { createDependencyAnalyzer } from './dependency-analyzer';
 import { createPackageInstaller, PackageInstaller } from './package-installer';
 import { NpmRegistryClient, type RegistryClient } from './registry-client';
-import type { PlannedAliasMapping, PlannedAnalysisResult } from './planning-types';
+import type {
+  AliasScopeRequests,
+  PlannedAliasMapping,
+  PlannedAnalysisResult,
+} from './planning-types';
 import { ResolutionError } from './resolution-error';
 import {
   getProjectPreparation,
@@ -107,11 +111,12 @@ interface ResolverBuild {
   assertWatchCanWait(): void;
   trackPackageLookups(): void;
   omitNameProjection(): void;
-  includeSsrHostRequests(): void;
+  trackScopeRequests(includeHost: boolean): void;
   refreshForWatch(changes: WatchChanges): Promise<boolean>;
   closeWatch(): void;
   snapshot(): {
     analysis: AnalysisResult | null;
+    scopeRequests?: AliasScopeRequests;
     providers: ReadonlyMap<string, string>;
     packageLookups?: PackageLookups;
     /** Physical lookup paths confirmed during analysis, before adding watch-only paths. */
@@ -191,7 +196,7 @@ export class DepsConflictResolver {
   private recoveryWatchFiles?: WatchedFiles;
   private tracksPackageLookups = false;
   private includesNameProjection = true;
-  private includesSsrHostRequests = false;
+  private includeHostScopeRequests?: boolean;
   private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
   private observedPeerOverrideWarnings?: Set<string>;
@@ -226,8 +231,8 @@ export class DepsConflictResolver {
     omitNameProjection: () => {
       this.includesNameProjection = false;
     },
-    includeSsrHostRequests: () => {
-      this.includesSsrHostRequests = true;
+    trackScopeRequests: (includeHost) => {
+      this.includeHostScopeRequests = includeHost;
     },
     refreshForWatch: (changes) => this.refreshForWatch(changes),
     closeWatch: () => this.closeWatch(),
@@ -236,6 +241,7 @@ export class DepsConflictResolver {
       const packageLookups = generation?.rules.packageLookups;
       return {
         analysis: generation ? generation.rules.analysis : this.analysisCandidate,
+        scopeRequests: generation?.rules.scopeRequests,
         providers: generation?.providers ?? new Map(),
         packageLookups: packageLookups && {
           ...packageLookups,
@@ -749,12 +755,19 @@ export class DepsConflictResolver {
       registryClient ?? new NpmRegistryClient(this.metrics, this.options),
     );
     const checks: RequiredPeerProviderCheck[] = [];
+    let scopeRequests: AliasScopeRequests | undefined;
     const analyze = () =>
       this.metrics.measureAsync('analysis', () =>
         analyzer.analyze({
           clearCache,
           includeNameProjection,
-          includeSsrHostRequests: this.includesSsrHostRequests,
+          includeHostScopeRequests: this.includeHostScopeRequests,
+          captureScopeRequests:
+            this.includeHostScopeRequests === undefined
+              ? undefined
+              : (requests) => {
+                  scopeRequests = requests;
+                },
           metrics: this.metrics,
           warnedPeerOverrideSelectors: peerOverrideWarningScope.getStore(),
           deferRequiredPeerCheck: this.defersPeerProviderChecks
@@ -768,7 +781,12 @@ export class DepsConflictResolver {
     const result = await (packageLookups
       ? withFileSystemCache(this.fileSystemCache, analyze, packageLookups)
       : analyze());
-    return { result, packageLookups, peerProviderChecks: checks.length ? checks : undefined };
+    return {
+      result,
+      scopeRequests,
+      packageLookups,
+      peerProviderChecks: checks.length ? checks : undefined,
+    };
   }
 
   private prepareWithoutInstallation(draft: ResolutionDraft): void {
@@ -928,16 +946,15 @@ export class DepsConflictResolver {
     const previous = this.watchedFiles();
     const files =
       watch || (refreshWatch && previous)
-        ? collectWatchFiles(
-            this.options.projectRoot,
-            this.preparation!.owner,
-            generation.rules.analysis,
-            this.options.dependencies,
-            generation.rules.activeMappings,
-            !!generation.error,
-            generation.rules.packageLookups?.paths,
+        ? collectWatchFiles(this.options.projectRoot, this.preparation!.owner, {
+            analysis: generation.rules.analysis,
+            entries: this.options.dependencies,
+            activeAliases: generation.rules.activeMappings,
+            scopeRequests: generation.rules.scopeRequests,
+            failed: !!generation.error,
+            installedPaths: generation.rules.packageLookups?.paths,
             previous,
-          )
+          })
         : undefined;
     const snapshot =
       watch?.inputs?.reusable && watch.key !== undefined && watch.key === this.watchKey()

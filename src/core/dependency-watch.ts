@@ -17,7 +17,7 @@ import {
 } from '../utils/fs';
 import { declaredDependencies, parseNpmAlias } from '../utils/version-spec';
 import { getProjectPreparation } from './project-preparation';
-import type { PlannedAnalysisResult } from './planning-types';
+import type { AliasScopeRequests, PlannedAnalysisResult } from './planning-types';
 
 export interface WatchChanges {
   modifiedFiles?: ReadonlySet<string>;
@@ -82,12 +82,23 @@ export function canReuseWatchSnapshot(
 export function collectWatchFiles(
   projectRoot: string,
   owner: string,
-  analysis: PlannedAnalysisResult | null,
-  entries: readonly string[],
-  activeAliases: readonly AliasMapping[],
-  failed: boolean,
-  installedPaths: ReadonlyMap<string, string> | undefined,
-  previous: WatchedFiles | undefined,
+  {
+    analysis,
+    entries,
+    activeAliases,
+    scopeRequests,
+    failed,
+    installedPaths,
+    previous,
+  }: {
+    analysis: PlannedAnalysisResult | null;
+    entries: readonly string[];
+    activeAliases: readonly AliasMapping[];
+    scopeRequests?: AliasScopeRequests;
+    failed: boolean;
+    installedPaths?: ReadonlyMap<string, string>;
+    previous?: WatchedFiles;
+  },
 ): WatchedFiles {
   const watched = watchFiles(projectRoot, owner, installedPaths);
   const manifestFiles = analysis?.watchFiles ?? [];
@@ -132,7 +143,14 @@ export function collectWatchFiles(
     }
   };
   for (const name of entries) watchProvider(projectRoot, name);
-  for (const mapping of activeAliases) watchProvider(projectRoot, mapping.aliasName);
+  for (const { aliasName } of activeAliases) {
+    watchProvider(projectRoot, aliasName);
+    const requests = scopeRequests?.get(aliasName);
+    if (!requests) continue;
+    for (const request of [...requests.hostEntries, ...requests.hostDependencies]) {
+      watchProvider(projectRoot, request);
+    }
+  }
   const peers = new Set<string>();
   for (const conflict of analysis?.peerConflicts ?? []) {
     peers.add(conflict.packageName);
