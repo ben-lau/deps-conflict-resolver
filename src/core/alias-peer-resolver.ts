@@ -1,12 +1,5 @@
 import { join } from 'node:path';
-import type {
-  AliasMapping,
-  DependencyPath,
-  PackageJson,
-  PeerConflict,
-  ResolvedOptions,
-  ResolverDiagnostic,
-} from '../types';
+import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
 import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/fs';
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
 import { satisfies } from '../utils/semver';
@@ -14,17 +7,22 @@ import { matchesProvider, resolveDependencyRequirement } from '../utils/version-
 import type { WorkspaceDetector } from './workspace-detector';
 import type { RegistryClient } from './registry-client';
 import { createDirectoryScopeMatcher } from './scope-paths';
+import type {
+  PhysicalPeerConflict,
+  PhysicalPeerRequest,
+  PlannedAliasMapping,
+} from './planning-types';
 
 export interface PlannedAlias {
-  mapping: AliasMapping;
-  consumers: readonly DependencyPath[];
+  mapping: PlannedAliasMapping;
+  consumers: readonly PhysicalPeerRequest[];
   inheritedMismatches?: readonly string[];
 }
 
 interface ConsumerPeerContext {
   consumer: string;
   directory: string;
-  redirects: AliasMapping[];
+  redirects: PlannedAliasMapping[];
 }
 
 export type ConsumerPeerLookup = (plan: PlannedAlias, peerName: string) => ConsumerPeerContext[];
@@ -36,28 +34,11 @@ export interface AliasPeerLinks {
   publish(): void;
 }
 
-export function samePeerConsumer(a: DependencyPath, b: DependencyPath): boolean {
-  return a.packagePath && b.packagePath
-    ? a.packagePath === b.packagePath
-    : a.path.join('>') === b.path.join('>');
-}
-
-export function peerConsumerDirectory(request: DependencyPath, projectRoot: string): string | null {
-  if (request.packagePath) return request.packagePath;
-  let directory = projectRoot;
-  for (const name of request.path) {
-    const path = findPackagePath(name, directory);
-    if (!path) return null;
-    directory = canonicalPath(path);
-  }
-  return directory;
-}
-
 /** Match the consumer against the same scopes used by the runtime resolver. */
 export function createConsumerPeerLookup(
   plans: readonly PlannedAlias[],
   options: ResolvedOptions,
-  conflicts: readonly PeerConflict[],
+  conflicts: readonly PhysicalPeerConflict[],
 ): ConsumerPeerLookup {
   const requestsByPeer = new Map(
     conflicts.map(({ packageName, requestedBy }) => [packageName, requestedBy]),
@@ -71,9 +52,8 @@ export function createConsumerPeerLookup(
     if (!requests) return [];
     const contexts: ConsumerPeerContext[] = [];
     for (const owner of consumers) {
-      if (!requests.some((request) => samePeerConsumer(owner, request))) continue;
-      const directory = peerConsumerDirectory(owner, options.projectRoot);
-      if (!directory) continue;
+      const directory = owner.packagePath;
+      if (!requests.some(({ packagePath }) => packagePath === directory)) continue;
       matchDirectory ??= createDirectoryScopeMatcher(mappings, options);
       const alias = matchDirectory(mapping.originalName, directory);
       if (alias.reason === 'excluded' || !alias.aliases.includes(mapping.aliasName)) continue;
@@ -109,9 +89,9 @@ export async function planAliasPeerLinks(
     return readPackageJsonCached(directory);
   };
   const workspaceRoot = workspace.getWorkspaceRoot();
-  const manifests = new Map<AliasMapping, PackageJson>();
-  const installedPaths = new Map<AliasMapping, string>();
-  const links: Array<{ provider: AliasMapping; importer: string; paths: string[] }> = [];
+  const manifests = new Map<PlannedAliasMapping, PackageJson>();
+  const installedPaths = new Map<PlannedAliasMapping, string>();
+  const links: Array<{ provider: PlannedAliasMapping; importer: string; paths: string[] }> = [];
 
   for (const mapping of mappings) {
     const installedPath = findPackagePath(mapping.aliasName, options.projectRoot);
@@ -271,7 +251,6 @@ export async function planAliasPeerLinks(
 
       if (candidates.length === 1) {
         const peer = candidates[0]!;
-        if (peer.importerPaths === undefined) continue;
         links.push({ provider: peer, importer: importer.aliasName, paths: [...importerPaths] });
         continue;
       }
@@ -328,7 +307,7 @@ export async function planAliasPeerLinks(
       for (const mapping of mappings) mapping.peerImporterPaths = {};
       for (const { provider, importer, paths } of links) {
         const pathSet = new Set(paths);
-        provider.importerPaths = [...new Set([...(provider.importerPaths ?? []), ...paths])];
+        provider.importerPaths = [...new Set([...provider.importerPaths, ...paths])];
         if (provider.excludedImporterPaths?.length) {
           provider.excludedImporterPaths = provider.excludedImporterPaths.filter(
             (excludedPath) => !pathSet.has(excludedPath),

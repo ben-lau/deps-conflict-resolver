@@ -1,11 +1,5 @@
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import type {
-  AliasMapping,
-  PackageJson,
-  PeerConflict,
-  ResolvedOptions,
-  ResolverDiagnostic,
-} from '../types';
+import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
 import {
   canonicalPath,
   findPackagePath,
@@ -22,12 +16,13 @@ import {
 } from '../utils/version-spec';
 import { createDirectoryScopeMatcher, normalizePath } from './scope-paths';
 import type { InstalledDependencyGraph, InstalledPackageNode } from './dependency-graph';
+import type { PhysicalPeerConflict, PlannedAliasMapping } from './planning-types';
 import { ResolutionError } from './resolution-error';
 
 type ResolveAlias = (
   peer: string,
   importerPath: string,
-) => { mapping?: AliasMapping; excluded?: true } | undefined;
+) => { mapping?: PlannedAliasMapping; excluded?: true } | undefined;
 
 export interface RequiredPeerProviderCheck {
   packageName: string;
@@ -237,8 +232,8 @@ export function createPeerProviderVerifier(
 /** Check the installed peer requests whose providers can be determined from the graph. */
 export function validateInstalledPeerProviders(
   graph: InstalledDependencyGraph,
-  conflicts: readonly PeerConflict[],
-  mappings: AliasMapping[],
+  conflicts: readonly PhysicalPeerConflict[],
+  mappings: readonly PlannedAliasMapping[],
   options: ResolvedOptions,
   detector: VersionSpecResolver,
   diagnostics: ResolverDiagnostic[],
@@ -339,7 +334,7 @@ function installedProvider(
 
 function validateRequiredPeers(
   graph: InstalledDependencyGraph,
-  conflicts: readonly PeerConflict[],
+  conflicts: readonly PhysicalPeerConflict[],
   options: ResolvedOptions,
   detector: VersionSpecResolver,
   diagnostics: ResolverDiagnostic[],
@@ -348,7 +343,6 @@ function validateRequiredPeers(
 ): void {
   for (const { packageName, mainProjectVersion, requestedBy } of conflicts) {
     for (const request of requestedBy) {
-      if (!request.packagePath) continue;
       const { name, range } = resolveDependencyRequirement(
         packageName,
         request.requiredRange,

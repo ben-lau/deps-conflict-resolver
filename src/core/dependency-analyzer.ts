@@ -2,8 +2,6 @@ import { join } from 'node:path';
 import type {
   DependencyInfo,
   PackageJson,
-  PeerConflict,
-  DependencyPath,
   ResolvedOptions,
   AnalysisResult,
   AliasMapping,
@@ -54,9 +52,7 @@ import {
 
 import {
   createConsumerPeerLookup,
-  peerConsumerDirectory,
   planAliasPeerLinks,
-  samePeerConsumer,
   type AliasPeerLinks,
   type ConsumerPeerLookup,
   type PlannedAlias,
@@ -69,6 +65,11 @@ import {
   type RequiredPeerProviderCheck,
 } from './installed-peer-providers';
 import { createDirectoryScopeMatcher } from './scope-paths';
+import type {
+  PhysicalPeerConflict,
+  PhysicalPeerRequest,
+  PlannedAliasMapping,
+} from './planning-types';
 
 const logger = createLogger('dependency-analyzer');
 const MAX_PEER_PLAN_ATTEMPTS = 64;
@@ -86,15 +87,16 @@ function peerPlanKey(plans: PlannedAlias[]): string {
   return JSON.stringify(plans.map(({ mapping }) => [mapping.aliasName, mapping.resolvedVersion]));
 }
 
-function groupRequestsByImporter(requests: readonly DependencyPath[]): DependencyPath[][] {
-  const byImporter = new Map<string | DependencyPath, DependencyPath[]>();
+function groupRequestsByImporter(
+  requests: readonly PhysicalPeerRequest[],
+): Map<string, PhysicalPeerRequest[]> {
+  const byImporter = new Map<string, PhysicalPeerRequest[]>();
   for (const request of requests) {
-    const key = request.packagePath ?? request;
-    const group = byImporter.get(key);
+    const group = byImporter.get(request.packagePath);
     if (group) group.push(request);
-    else byImporter.set(key, [request]);
+    else byImporter.set(request.packagePath, [request]);
   }
-  return [...byImporter.values()];
+  return byImporter;
 }
 
 function commonVersionIndices(left: Set<number>, right: Set<number>): Set<number> {
@@ -122,21 +124,21 @@ interface AliasGroup {
   aliasName: string;
   version: string;
   installSpec: string;
-  requests: readonly DependencyPath[];
+  requests: readonly PhysicalPeerRequest[];
 }
 
-type PeerRedirects = (peerName: string) => readonly AliasMapping[];
+type PeerRedirects = (peerName: string) => readonly PlannedAliasMapping[];
 
 type PeerCompatibility = 'compatible' | 'unresolved' | 'consumer-mismatch';
 
 interface PlannedPeerRequests {
-  all: readonly DependencyPath[];
-  redirected: readonly DependencyPath[];
+  all: readonly PhysicalPeerRequest[];
+  redirected: readonly PhysicalPeerRequest[];
   sharedImporterRanges: ReadonlyMap<string, readonly string[]>;
 }
 
 interface EntryPeerRequest {
-  request: DependencyPath;
+  request: PhysicalPeerRequest;
   ownerPath: string;
 }
 
@@ -576,8 +578,8 @@ export class DependencyAnalyzer {
     peerDepsMap: Map<string, EntryPeerRequest[]>,
     missingFirstLevelPeers?: AnalysisResult['missingFirstLevelPeers'],
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void,
-  ): PeerConflict[] {
-    const conflicts: PeerConflict[] = [];
+  ): PhysicalPeerConflict[] {
+    const conflicts: PhysicalPeerConflict[] = [];
 
     for (const [packageName, entries] of peerDepsMap) {
       const requestedBy = entries.map(({ request }) => request);
@@ -589,7 +591,7 @@ export class DependencyAnalyzer {
       const mainVersion = isDeclared ? this.getMainProjectVersion(packageName) : null;
       const isInstalled = mainVersion !== null;
 
-      let conflictingRanges: DependencyPath[] = [];
+      let conflictingRanges: PhysicalPeerRequest[] = [];
       const undeclaredRequests: NonNullable<ResolverDiagnostic['peerRequests']> = [];
       const rangesByImporter = new Map<string, Set<string>>();
 
@@ -601,7 +603,7 @@ export class DependencyAnalyzer {
           this.workspaceDetector,
           request.packagePath,
         );
-        if (mainVersion && request.packagePath) {
+        if (mainVersion) {
           const ranges = rangesByImporter.get(request.packagePath) ?? new Set<string>();
           ranges.add(resolvedRange);
           rangesByImporter.set(request.packagePath, ranges);
@@ -614,7 +616,7 @@ export class DependencyAnalyzer {
             severity: 'error',
             packageName,
             requestedBy: [requester],
-            ...(request.packagePath && { importerPaths: [request.packagePath] }),
+            importerPaths: [request.packagePath],
             message: `${requester} requires ${packageName}@${resolvedRange} but no verified local workspace source is visible`,
           });
           continue;
@@ -624,7 +626,7 @@ export class DependencyAnalyzer {
         if (!isDeclared) {
           const { packagePath: importerPath } = request;
           const requester = request.path.join('>');
-          const importer = importerPath ? this.dependencyGraph?.nodes.get(importerPath) : undefined;
+          const importer = this.dependencyGraph!.nodes.get(importerPath);
           const provider = importer && this.findGraphChildNode(importer, packageName);
           const compatible =
             provider?.manifest.name &&
@@ -632,7 +634,7 @@ export class DependencyAnalyzer {
             isValidRange(resolvedRange)
               ? matchesProvider(provider.manifest, expectedName, resolvedRange)
               : undefined;
-          if (importerPath && provider && compatible) {
+          if (provider && compatible) {
             const ownership = this.getPeerProviderOwnership(
               packageName,
               importerPath,
@@ -740,9 +742,9 @@ export class DependencyAnalyzer {
 
   private excludeClosedPeerContexts(
     packageName: string,
-    conflicts: DependencyPath[],
+    conflicts: PhysicalPeerRequest[],
     rangesByImporter: ReadonlyMap<string, ReadonlySet<string>>,
-  ): DependencyPath[] {
+  ): PhysicalPeerRequest[] {
     const graph = this.dependencyGraph;
     // Explicit scopes still need an alias. They can include consumers outside
     // the entry's installed subtree or override the natural provider.
@@ -756,7 +758,7 @@ export class DependencyAnalyzer {
     const providersByRange = new Map<string, string | null>();
     for (const request of conflicts) {
       const { requiredRange } = request;
-      const ranges = request.packagePath ? rangesByImporter.get(request.packagePath) : undefined;
+      const ranges = rangesByImporter.get(request.packagePath);
       const provider = this.getCompatibleInstalledPeerProvider(graph, packageName, request, ranges);
       const previous = providersByRange.get(requiredRange);
       providersByRange.set(
@@ -785,10 +787,9 @@ export class DependencyAnalyzer {
   private getCompatibleInstalledPeerProvider(
     graph: InstalledDependencyGraph,
     packageName: string,
-    request: DependencyPath,
+    request: PhysicalPeerRequest,
     ranges: Iterable<string> = [request.requiredRange],
   ): string | null {
-    if (!request.packagePath) return null;
     const entry = graph.nodes.get(request.packagePath);
     const provider = entry && this.findGraphChildNode(entry, packageName);
     if (!provider || provider.manifest.name !== packageName) return null;
@@ -849,7 +850,7 @@ export class DependencyAnalyzer {
   /**
    * 合并多个版本范围为描述字符串
    */
-  private mergeRequiredRanges(requests: DependencyPath[]): string {
+  private mergeRequiredRanges(requests: PhysicalPeerRequest[]): string {
     const ranges = [...new Set(requests.map((r) => r.requiredRange))];
     return ranges.join(' || ');
   }
@@ -857,7 +858,9 @@ export class DependencyAnalyzer {
   /**
    * 生成别名映射
    */
-  private async generateAliasMappings(conflicts: PeerConflict[]): Promise<AliasMapping[]> {
+  private async generateAliasMappings(
+    conflicts: PhysicalPeerConflict[],
+  ): Promise<PlannedAliasMapping[]> {
     const plans: PlannedAlias[] = [];
     const usedAliasNames = new Set<string>();
     const versionsByPackage = new Map<string, string[]>();
@@ -874,9 +877,8 @@ export class DependencyAnalyzer {
     const allConflictPackageNames = aliasNeeded.map((c) => c.packageName);
     for (const { packageName, requests } of aliasNeeded) {
       const sharedImporterRanges = new Map<string, string[]>();
-      for (const group of groupRequestsByImporter(requests)) {
-        const importer = group[0]?.packagePath;
-        if (!importer || group.length < 2) continue;
+      for (const [importer, group] of groupRequestsByImporter(requests)) {
+        if (group.length < 2) continue;
         const ranges = [...new Set(group.map(({ requiredRange }) => requiredRange))];
         sharedImporterRanges.set(importer, ranges);
       }
@@ -956,13 +958,13 @@ export class DependencyAnalyzer {
     packageName,
     requestedBy,
     conflictingRanges,
-  }: PeerConflict): DependencyPath[] {
+  }: PhysicalPeerConflict): PhysicalPeerRequest[] {
     const redirected = new Map(conflictingRanges.map((request) => [request.path, request]));
     const importers = new Set(conflictingRanges.map(({ packagePath }) => packagePath));
     return requestedBy.flatMap((request) => {
       const conflict = redirected.get(request.path);
       if (conflict) return [conflict];
-      if (!request.packagePath || !importers.has(request.packagePath)) return [];
+      if (!importers.has(request.packagePath)) return [];
       // A redirect changes the physical importer's provider for every entry
       // that shares it, including entries satisfied by the host today.
       const { range } = resolveDependencyRequirement(
@@ -1219,12 +1221,11 @@ export class DependencyAnalyzer {
 
   private getRedirectedPeerRequests(
     packageName: string,
-    requests: DependencyPath[],
-  ): DependencyPath[] {
+    requests: PhysicalPeerRequest[],
+  ): PhysicalPeerRequest[] {
     if (!this.options.excludeRedirects[packageName]?.length) return requests;
     // All conflicting roots are potential scopes before their versions have
     // been selected. Only explicit exclusions can rule out a root this early.
-    const paths = requests.flatMap(({ packagePath }) => (packagePath ? [packagePath] : []));
     const matchDirectory = createDirectoryScopeMatcher(
       [
         {
@@ -1233,16 +1234,15 @@ export class DependencyAnalyzer {
           resolvedVersion: '',
           installSpec: '',
           usedBy: [],
-          allDependents: requests.flatMap(({ path }) => path.slice(-1)),
-          ...(paths.length > 0 && { importerPaths: paths }),
+          allDependents: [],
+          importerPaths: requests.map(({ packagePath }) => packagePath),
         },
       ],
       this.options,
     );
-    return requests.filter((request) => {
-      const directory = peerConsumerDirectory(request, this.options.projectRoot);
-      return !directory || matchDirectory(packageName, directory).reason !== 'excluded';
-    });
+    return requests.filter(
+      ({ packagePath }) => matchDirectory(packageName, packagePath).reason !== 'excluded',
+    );
   }
 
   /**
@@ -1250,7 +1250,7 @@ export class DependencyAnalyzer {
    */
   private async createAliasMappingsForConflict(
     packageName: string,
-    aliasRequests: DependencyPath[],
+    aliasRequests: PhysicalPeerRequest[],
     allConflictPackageNames: string[],
     usedAliasNames: Set<string>,
     versionsByPackage: Map<string, string[]>,
@@ -1334,9 +1334,9 @@ export class DependencyAnalyzer {
     }
 
     // An existing alias must satisfy every request from the physical importer.
-    const reusedAliasGroups = new Map<ExistingAliasMatch, DependencyPath[]>();
-    const unresolvedGroups: DependencyPath[][] = [];
-    for (const requests of groupRequestsByImporter(aliasRequests)) {
+    const reusedAliasGroups = new Map<ExistingAliasMatch, PhysicalPeerRequest[]>();
+    const unresolvedGroups: PhysicalPeerRequest[][] = [];
+    for (const [importer, requests] of groupRequestsByImporter(aliasRequests)) {
       const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
       const existingAlias = this.findExistingAliasForRanges(
         packageName,
@@ -1346,9 +1346,7 @@ export class DependencyAnalyzer {
       );
 
       if (!existingAlias) {
-        const importer = requests[0]?.packagePath;
         if (
-          importer &&
           ranges.every(isValidRange) &&
           ranges.some((range, index) =>
             ranges.slice(index + 1).some((other) => !rangesIntersect(range, other)),
@@ -1406,11 +1404,7 @@ export class DependencyAnalyzer {
         packageName,
         requestedBy: unresolvedRequests.map((request) => request.path.join('>')),
         ...(jointRanges.length > 0 && {
-          importerPaths: [
-            ...new Set(
-              unresolvedRequests.flatMap(({ packagePath }) => (packagePath ? [packagePath] : [])),
-            ),
-          ],
+          importerPaths: [...new Set(unresolvedRequests.map(({ packagePath }) => packagePath))],
         }),
         message:
           'No installed alias satisfies ' +
@@ -1534,9 +1528,9 @@ export class DependencyAnalyzer {
    * 有交集的范围放在一组，互斥的分开
    */
   private groupRangesByCompatibility(
-    requests: DependencyPath[],
+    requests: PhysicalPeerRequest[],
     availableVersions: string[],
-  ): DependencyPath[][] {
+  ): PhysicalPeerRequest[][] {
     // One semver scan per distinct range, scoped to this version universe.
     // Indices preserve duplicate-version counts and the original tie order.
     const candidates = new Map<string, Set<number>>();
@@ -1549,7 +1543,7 @@ export class DependencyAnalyzer {
       candidates.set(request.requiredRange, matching);
     }
     // Intersect each importer's requests before combining independent importers.
-    const ordered = groupRequestsByImporter(requests)
+    const ordered = [...groupRequestsByImporter(requests).values()]
       .map((unit, index) => ({
         requests: unit,
         index,
@@ -1562,7 +1556,7 @@ export class DependencyAnalyzer {
           ),
       }))
       .sort((a, b) => a.matching.size - b.matching.size || a.index - b.index);
-    const groups: Array<{ requests: DependencyPath[]; matching: Set<number> }> = [];
+    const groups: Array<{ requests: PhysicalPeerRequest[]; matching: Set<number> }> = [];
     for (const { requests: unit, matching } of ordered) {
       if (matching.size === 0) continue;
       let added = false;
@@ -1585,7 +1579,7 @@ export class DependencyAnalyzer {
    */
   private planAliasMappingForGroup(
     packageName: string,
-    group: readonly DependencyPath[],
+    group: readonly PhysicalPeerRequest[],
     groupRanges: string[],
     versions: string[],
     existingAliasNames: Set<string>,
@@ -1673,7 +1667,7 @@ export class DependencyAnalyzer {
     aliasName: string,
     version: string,
     installSpec: string,
-    group: readonly DependencyPath[],
+    group: readonly PhysicalPeerRequest[],
     allConflictPackageNames: string[],
     pruneIncompatibleBranch?: PruneIncompatibleBranch,
   ): PlannedAlias {
@@ -1681,7 +1675,7 @@ export class DependencyAnalyzer {
     const usedBy = group.map((r) => r.path.join('>'));
     const workspaceEntryNames = collectWorkspaceEntryNames(this.dependencyGraph!, group);
 
-    const rootIds = group.flatMap(({ packagePath }) => (packagePath ? [packagePath] : []));
+    const rootIds = group.map(({ packagePath }) => packagePath);
     const target = {
       packageName,
       aliasVersion: version,
@@ -1718,7 +1712,7 @@ export class DependencyAnalyzer {
 
   private createScopedProviderLookup(
     packageName: string,
-    mappings: AliasMapping[],
+    mappings: readonly PlannedAliasMapping[],
   ): PruneIncompatibleBranch {
     const scopes = new Map(
       mappings.map((mapping) => [
@@ -1729,7 +1723,7 @@ export class DependencyAnalyzer {
         },
       ]),
     );
-    const coveredPaths = new Set(mappings.flatMap((mapping) => mapping.importerPaths ?? []));
+    const coveredPaths = new Set(mappings.flatMap((mapping) => mapping.importerPaths));
     let matchDirectory: ReturnType<typeof createDirectoryScopeMatcher> | undefined;
     return (path, requirements) => {
       if (!coveredPaths.has(path)) return false;
@@ -1816,7 +1810,7 @@ export class DependencyAnalyzer {
     packageName: string,
     ranges: string[],
     excludeAliases: Set<string>,
-    consumers: readonly DependencyPath[],
+    consumers: readonly PhysicalPeerRequest[],
     peerRedirects?: PeerRedirects,
   ): ExistingAliasMatch | null {
     let fallback: ExistingAliasMatch | null = null;
@@ -1840,7 +1834,7 @@ export class DependencyAnalyzer {
 
   private checkInstalledAliasPeers(
     candidate: ExistingAliasMatch,
-    consumers: readonly DependencyPath[],
+    consumers: readonly PhysicalPeerRequest[],
     peerRedirects?: PeerRedirects,
   ): PeerCompatibility {
     const manifest = readPackageJsonCached(candidate.installedPath);
@@ -1859,7 +1853,7 @@ export class DependencyAnalyzer {
     manifest: PackageJson,
     requestName: string,
     baseDir: string,
-    consumers: readonly DependencyPath[],
+    consumers: readonly PhysicalPeerRequest[],
     peerRedirects?: PeerRedirects,
   ): PeerCompatibility {
     let compatibility: PeerCompatibility = 'compatible';
@@ -1867,7 +1861,7 @@ export class DependencyAnalyzer {
     const redirectedConsumers =
       ownPlan && ownPlan.all !== ownPlan.redirected
         ? consumers.filter((consumer) =>
-            ownPlan.redirected.some((request) => samePeerConsumer(consumer, request)),
+            ownPlan.redirected.some((request) => request.packagePath === consumer.packagePath),
           )
         : consumers;
     const peers = getEffectivePeerDependencies(manifest, requestName, this.options.peerOverrides);
@@ -1896,7 +1890,7 @@ export class DependencyAnalyzer {
       const shared =
         redirectAllowed && !peerRedirects
           ? (planned?.redirected.filter((request) =>
-              redirectedConsumers.some((consumer) => samePeerConsumer(consumer, request)),
+              redirectedConsumers.some((consumer) => consumer.packagePath === request.packagePath),
             ) ?? [])
           : [];
       if (shared.length === 0) {

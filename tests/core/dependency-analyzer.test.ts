@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { DependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { AliasManager } from '../../src/core/alias-manager';
-import type { DependencyPath, ResolvedOptions, PackageJson } from '../../src/types';
+import type { PhysicalPeerRequest } from '../../src/core/planning-types';
+import type { ResolvedOptions, PackageJson } from '../../src/types';
 import type { InstalledPackageInfo } from '../../src/types';
 import { findBestVersion } from '../../src/utils/semver';
 import semver from 'semver';
@@ -887,7 +888,15 @@ describe('DependencyAnalyzer offline alias reuse', () => {
   });
 });
 
-const groupRanges = (requests: DependencyPath[], availableVersions: string[]) => {
+function rangeRequest(name: string, requiredRange: string): PhysicalPeerRequest {
+  return {
+    path: [name],
+    packagePath: join('/test/project/node_modules', name),
+    requiredRange,
+  };
+}
+
+const groupRanges = (requests: PhysicalPeerRequest[], availableVersions: string[]) => {
   const analyzer = new DependencyAnalyzer(
     {
       dependencies: [],
@@ -906,15 +915,15 @@ const groupRanges = (requests: DependencyPath[], availableVersions: string[]) =>
   return (
     analyzer as unknown as {
       groupRangesByCompatibility: (
-        requests: DependencyPath[],
+        requests: PhysicalPeerRequest[],
         availableVersions: string[],
-      ) => DependencyPath[][];
+      ) => PhysicalPeerRequest[][];
     }
   ).groupRangesByCompatibility(requests, availableVersions);
 };
 
-function reference(requests: DependencyPath[], versions: string[]): DependencyPath[][] {
-  const groups: DependencyPath[][] = [];
+function reference(requests: PhysicalPeerRequest[], versions: string[]): PhysicalPeerRequest[][] {
+  const groups: PhysicalPeerRequest[][] = [];
   const ordered = requests
     .map((request, index) => ({
       request,
@@ -940,10 +949,9 @@ function reference(requests: DependencyPath[], versions: string[]): DependencyPa
 
 describe('DependencyAnalyzer semver grouping', () => {
   it('evaluates a repeated range only once for the current version set', () => {
-    const requests = Array.from({ length: 20 }, (_, index) => ({
-      path: ['consumer-' + index],
-      requiredRange: '^2',
-    }));
+    const requests = Array.from({ length: 20 }, (_, index) =>
+      rangeRequest('consumer-' + index, '^2'),
+    );
     const versions = Array.from({ length: 60 }, (_, index) => '2.0.' + index);
     const matches = vi.spyOn(semver, 'satisfies');
     try {
@@ -993,36 +1001,35 @@ describe('DependencyAnalyzer semver grouping', () => {
     };
     for (let index = 0; index < 500; index++) {
       const available = versions.filter(() => rand(3) > 0);
-      const requests = Array.from({ length: rand(12) }, (_, i) => ({
-        path: ['consumer-' + i],
-        requiredRange: ranges[rand(ranges.length)]!,
-      }));
+      const requests = Array.from({ length: rand(12) }, (_, i) =>
+        rangeRequest('consumer-' + i, ranges[rand(ranges.length)]!),
+      );
       expect(groupRanges(requests, available)).toEqual(reference(requests, available));
     }
   });
 
   it('does not create a group for a range with no available version', () => {
-    const requests: DependencyPath[] = [{ path: ['consumer'], requiredRange: '^2.0.0' }];
+    const requests = [rangeRequest('consumer', '^2.0.0')];
 
     expect(groupRanges(requests, ['1.0.0'])).toEqual([]);
   });
 
   it('does not create a group for an invalid range', () => {
-    const requests: DependencyPath[] = [{ path: ['consumer'], requiredRange: 'invalid-range' }];
+    const requests = [rangeRequest('consumer', 'invalid-range')];
 
     expect(groupRanges(requests, ['1.0.0'])).toEqual([]);
   });
 
   it('does not create groups when there are no available versions', () => {
-    const requests: DependencyPath[] = [{ path: ['consumer'], requiredRange: '^1.0.0' }];
+    const requests = [rangeRequest('consumer', '^1.0.0')];
 
     expect(groupRanges(requests, [])).toEqual([]);
   });
 
   it('excludes prereleases unless the range explicitly includes prereleases', () => {
-    const requests: DependencyPath[] = [
-      { path: ['stable-range'], requiredRange: '^2.0.0' },
-      { path: ['prerelease-range'], requiredRange: '^2.0.0-0' },
+    const requests = [
+      rangeRequest('stable-range', '^2.0.0'),
+      rangeRequest('prerelease-range', '^2.0.0-0'),
     ];
 
     expect(groupRanges(requests, ['2.0.0-beta.1'])).toEqual([[requests[1]]]);
@@ -1209,7 +1216,7 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
     }
   });
 
-  it('includes each nested package instance in the generated importer paths', async () => {
+  it('keeps same-named nested packages in their own alias scopes', async () => {
     const projectRoot = await fs.mkdtemp(join(tmpdir(), 'deps-conflict-resolver-path-scope-'));
     const registryClient = {
       fetchAllVersions: vi.fn().mockResolvedValue(['2.7.16', '3.5.0']),
@@ -1245,8 +1252,12 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
         version: '2.0.0',
         dependencies: { 'modern-leaf': '1.0.0' },
       });
-      await writeTestPackage(legacyCorePath, 'legacy-leaf', { version: '1.0.0' });
-      await writeTestPackage(modernCorePath, 'modern-leaf', { version: '1.0.0' });
+      const legacyLeafPath = await writeTestPackage(legacyCorePath, 'legacy-leaf', {
+        version: '1.0.0',
+      });
+      const modernLeafPath = await writeTestPackage(modernCorePath, 'modern-leaf', {
+        version: '1.0.0',
+      });
       await writeTestPackage(projectRoot, 'vue', { version: '4.0.0' });
 
       const options: ResolvedOptions = {
@@ -1275,14 +1286,22 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
       ).analyze();
 
       expect(result.aliasMappings).toHaveLength(2);
-      expect(result.aliasMappings.every((mapping) => mapping.importerPaths)).toBe(true);
-      expect(result.aliasMappings.flatMap((mapping) => mapping.importerPaths ?? [])).toEqual(
-        expect.arrayContaining([realpathSync(legacyCorePath), realpathSync(modernCorePath)]),
+      const pathsByVersion = new Map(
+        result.aliasMappings.map(({ resolvedVersion, importerPaths }) => [
+          resolvedVersion,
+          new Set(importerPaths),
+        ]),
       );
-      expect(result.aliasMappings.flatMap((mapping) => mapping.importerPaths ?? [])).toEqual(
-        expect.arrayContaining([
-          realpathSync(join(legacyCorePath, 'node_modules', 'legacy-leaf')),
-          realpathSync(join(modernCorePath, 'node_modules', 'modern-leaf')),
+      expect(pathsByVersion).toEqual(
+        new Map([
+          [
+            '2.7.16',
+            new Set([legacyPath, legacyCorePath, legacyLeafPath].map((path) => realpathSync(path))),
+          ],
+          [
+            '3.5.0',
+            new Set([modernPath, modernCorePath, modernLeafPath].map((path) => realpathSync(path))),
+          ],
         ]),
       );
     } finally {
@@ -2084,168 +2103,50 @@ describe('DependencyAnalyzer Alias Detection', () => {
     });
   });
 
-  describe('analyzePeerConflicts with conflictingRanges', () => {
-    it('should separate conflicting ranges from satisfied ranges', async () => {
-      // 场景：项目有 vue@3.x 和 vue2: npm:vue@2.7.16
-      // element-ui 需要 vue@^2.5.0 (冲突)
-      // 另一个包需要 vue@^3.0.0 (满足)
-      // 应该只用冲突的范围来查找别名
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue',
-          {
-            name: 'vue',
-            version: '3.2.0',
-            path: '/test/project/node_modules/vue',
-          },
-        ],
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.7.16',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue: '^3.0.0',
-            vue2: 'npm:vue@2.7.16',
-          },
-        },
-      );
-
-      // 模拟 analyzePeerConflicts 的行为
-      const analyzePeerConflicts = (
-        analyzer as unknown as {
-          analyzePeerConflicts: (
-            peerDepsMap: Map<string, { ownerPath: string; request: DependencyPath }[]>,
-          ) => Promise<
-            Array<{
-              packageName: string;
-              mainProjectVersion: string | null;
-              conflictingRanges: { path: string[]; requiredRange: string }[];
-              hasConflict: boolean;
-              needsAlias: boolean;
-            }>
-          >;
-        }
-      ).analyzePeerConflicts.bind(analyzer);
-
-      // peerDepsMap 模拟：vue 被两个包请求
-      // - element-ui 请求 ^2.5.0 (与主工程 3.2.0 冲突)
-      // - vue-router 请求 ^3.0.0 (满足)
-      const peerDepsMap = new Map([
-        [
-          'vue',
-          [
-            {
-              ownerPath: '/test/project',
-              request: { path: ['element-ui'], requiredRange: '^2.5.0' },
-            },
-            {
-              ownerPath: '/test/project',
-              request: { path: ['vue-router'], requiredRange: '^3.0.0' },
-            },
-          ],
-        ],
-      ]);
-
-      const conflicts = await analyzePeerConflicts(peerDepsMap);
-
-      expect(conflicts).toHaveLength(1);
-      const vueConflict = conflicts[0];
-      expect(vueConflict?.packageName).toBe('vue');
-      expect(vueConflict?.hasConflict).toBe(true);
-      expect(vueConflict?.needsAlias).toBe(true);
-
-      // 关键：conflictingRanges 应该只包含冲突的范围 (^2.5.0)，不包含满足的范围 (^3.0.0)
-      expect(vueConflict?.conflictingRanges).toHaveLength(1);
-      expect(vueConflict?.conflictingRanges[0]?.requiredRange).toBe('^2.5.0');
+  it('reuses an alias for the conflicting importer and reports every peer request', async () => {
+    const projectRoot = await makeRoot();
+    const manifest = {
+      name: 'host',
+      dependencies: { legacy: '1.0.0', modern: '1.0.0', vue: '^3', vue2: 'npm:vue@2.7.16' },
+    };
+    const legacy = await writeTestPackage(projectRoot, 'legacy', {
+      peerDependencies: { vue: '^2.5.0' },
     });
-
-    it('should reuse existing alias when only checking conflicting ranges', async () => {
-      // 这个测试验证：当使用 conflictingRanges 而不是全部 requestedBy 时，
-      // 能正确复用已存在的别名
-      const mockInstalledDeps: Map<string, InstalledPackageInfo> = new Map([
-        [
-          'vue',
-          {
-            name: 'vue',
-            version: '3.2.0',
-            path: '/test/project/node_modules/vue',
-          },
-        ],
-        [
-          'vue2',
-          {
-            name: 'vue2',
-            version: '2.7.16',
-            path: '/test/project/node_modules/vue2',
-            realName: 'vue',
-            isAlias: true,
-          },
-        ],
-      ]);
-
-      const projectRoot = await makeRoot();
-      for (const [name, info] of mockInstalledDeps) {
-        await writeTestPackage(projectRoot, name, {
-          name: info.realName ?? info.name,
-          version: info.version,
-        });
-      }
-      const analyzer = new DependencyAnalyzer(
-        { ...baseOptions, projectRoot },
-        {
-          name: 'test',
-          version: '1.0.0',
-          dependencies: {
-            vue: '^3.0.0',
-            vue2: 'npm:vue@2.7.16',
-          },
-        },
-      );
-
-      const findExistingAliasForRanges = (
-        analyzer as unknown as {
-          findExistingAliasForRanges: (
-            packageName: string,
-            ranges: string[],
-            excludeAliases: Set<string>,
-          ) => Promise<{ name: string; version: string } | null>;
-        }
-      ).findExistingAliasForRanges.bind(analyzer);
-
-      // 如果使用全部范围 ['^2.5.0', '^3.0.0']：
-      // - vue2@2.7.16 满足 ^2.5.0 但不满足 ^3.0.0
-      // - 旧逻辑会返回 null，导致创建新别名
-      const oldResult = await findExistingAliasForRanges('vue', ['^2.5.0', '^3.0.0'], new Set());
-      expect(oldResult).toBeNull(); // 全部范围无法满足
-
-      // 如果只使用冲突的范围 ['^2.5.0']：
-      // - vue2@2.7.16 满足 ^2.5.0
-      // - 新逻辑应该返回 vue2
-      const newResult = await findExistingAliasForRanges('vue', ['^2.5.0'], new Set());
-      expect(newResult).not.toBeNull();
-      expect(newResult?.name).toBe('vue2');
-      expect(newResult?.version).toBe('2.7.16');
+    const modern = await writeTestPackage(projectRoot, 'modern', {
+      peerDependencies: { vue: '^3.0.0' },
     });
+    await writeTestPackage(projectRoot, 'vue', { version: '3.2.0' });
+    await writeTestPackage(projectRoot, 'vue2', { name: 'vue', version: '2.7.16' });
+
+    const result = await new DependencyAnalyzer(
+      { ...physicalOptions, dependencies: ['legacy', 'modern'], projectRoot },
+      manifest,
+    ).analyze();
+
+    const legacyRequest = { path: ['legacy'], requiredRange: '^2.5.0', packagePath: legacy };
+    expect(result.peerConflicts).toEqual([
+      {
+        packageName: 'vue',
+        mainProjectVersion: '3.2.0',
+        requiredRange: '^2.5.0 || ^3.0.0',
+        requestedBy: [
+          legacyRequest,
+          { path: ['modern'], requiredRange: '^3.0.0', packagePath: modern },
+        ],
+        conflictingRanges: [legacyRequest],
+        hasConflict: true,
+        needsAlias: true,
+      },
+    ]);
+    expect(result.aliasMappings).toEqual([
+      expect.objectContaining({
+        aliasName: 'vue2',
+        installSpec: '',
+        usedBy: ['legacy'],
+        allDependents: ['legacy'],
+        importerPaths: [legacy],
+      }),
+    ]);
   });
 });
 
