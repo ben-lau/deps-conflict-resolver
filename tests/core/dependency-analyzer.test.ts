@@ -1445,6 +1445,32 @@ describe('DependencyAnalyzer path-aware redirect scopes', () => {
 });
 
 describe('DependencyAnalyzer alias ownership', () => {
+  it.each([
+    ['vue', 'v2.6.14', 'aliased-vue2'],
+    ['vue', '2.6.13', 'aliased-vue-2-6-14'],
+    ['other-package', '2.6.14', 'aliased-vue-2-6-14'],
+  ])('plans an alias when the generated name contains %s@%s', async (name, version, aliasName) => {
+    const projectRoot = await makeRoot();
+    const manifest = { name: 'app', dependencies: { legacy: '1.0.0', vue: '3.0.0' } };
+    await writeTestPackage(projectRoot, 'vue', { version: '3.0.0' });
+    await writeTestPackage(projectRoot, 'legacy', { peerDependencies: { vue: '^2.6.0' } });
+    await writeTestPackage(projectRoot, 'aliased-vue2', { name, version });
+    await fs.writeFile(join(projectRoot, 'package.json'), JSON.stringify(manifest));
+
+    const result = await new DependencyAnalyzer(
+      { ...physicalOptions, dependencies: ['legacy'], projectRoot, offline: false },
+      manifest,
+      { fetchAllVersions: async () => ['2.6.14'] },
+    ).analyze();
+
+    expect(result.aliasMappings).toEqual([
+      expect.objectContaining({
+        aliasName,
+        installSpec: `${aliasName}@npm:vue@2.6.14`,
+      }),
+    ]);
+  });
+
   it('skips occupied host and workspace slots and a reserved catalog alias', async () => {
     const workspaceRoot = await makeRoot();
     const projectRoot = join(workspaceRoot, 'packages', 'app');
