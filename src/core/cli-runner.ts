@@ -152,8 +152,14 @@ export async function runCli(
           ? dependencies
           : suggestEntryPackages(analysis!, dependencies)
         : [];
+    const hasMissingSuggestedEntry =
+      suggestedDependencies.length > 0 &&
+      diagnostics.some(
+        ({ code, packageName }) =>
+          code === 'DEPENDENCY_NOT_FOUND' && suggestedDependencies.includes(packageName),
+      );
     const suggestedConfig =
-      suggestedDependencies.length > 0
+      suggestedDependencies.length > 0 && !hasMissingSuggestedEntry
         ? {
             dependencies: suggestedDependencies,
             ...(options.aliasPrefix !== undefined && { aliasPrefix: options.aliasPrefix }),
@@ -162,13 +168,7 @@ export async function runCli(
             ...(options.excludeRedirects && { excludeRedirects: options.excludeRedirects }),
           }
         : undefined;
-    const configWriteBlocked =
-      outputConfig !== undefined &&
-      diagnostics.some(
-        ({ code, packageName }) =>
-          code === 'DEPENDENCY_NOT_FOUND' && suggestedDependencies.includes(packageName),
-      );
-    const writtenConfig = suggestedConfig && !configWriteBlocked ? outputConfig : undefined;
+    const writtenConfig = suggestedConfig ? outputConfig : undefined;
     if (writtenConfig) {
       await writeFile(writtenConfig, JSON.stringify(suggestedConfig, null, 2) + '\n', {
         flag: 'wx',
@@ -235,7 +235,7 @@ export async function runCli(
       for (const { packageName, code, message } of report.actions) {
         output.stdout(`  ${packageName} [${code}] ${message}\n`);
       }
-      if (suggestedConfig && !configWriteBlocked) {
+      if (suggestedConfig) {
         if (writtenConfig) output.stdout('Wrote resolver options to ' + writtenConfig + '\n');
         else
           output.stdout(
@@ -246,12 +246,12 @@ export async function runCli(
             'Resolve any reported errors and verify a build with this config, using offline: true and strict: true.\n',
         );
       } else if (command === 'init') {
-        if (!suggestedConfig) output.stdout('No entry packages were suggested.\n');
+        if (!hasMissingSuggestedEntry) output.stdout('No entry packages were suggested.\n');
         if (outputConfig) output.stdout('No config file was written.\n');
       }
       if (report.timings) output.stdout(JSON.stringify(report.timings, null, 2) + '\n');
     }
-    if (configWriteBlocked) return 1;
+    if (outputConfig !== undefined && hasMissingSuggestedEntry) return 1;
     return (strictMode || command === 'prepare') &&
       diagnostics.some((diagnostic) => diagnostic.severity === 'error')
       ? 1
