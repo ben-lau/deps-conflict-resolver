@@ -3,9 +3,33 @@ import {
   isVirtualModuleRequest,
   isPathLikeRequest,
   isWebpackInternalRequest,
+  requestPackageName,
 } from '../../src/utils/module-request';
 
 describe('module-request utilities', () => {
+  describe('requestPackageName', () => {
+    it.each([
+      ['vue', 'vue'],
+      ['vue/server-renderer?query=one/two#hash', 'vue'],
+      ['@scope/pkg', '@scope/pkg'],
+      ['@scope/pkg/feature#hash?query', '@scope/pkg'],
+      ['@scope/pkg?query=one/two', '@scope/pkg'],
+      ['@scope', ''],
+      ['@scope?query', ''],
+      ['@scope?query/pkg', ''],
+      ['@scope/', ''],
+      ['@scope//feature', ''],
+      ['@/pkg', ''],
+      ['./foo', ''],
+      ['/foo', ''],
+      ['C:\\foo', ''],
+      ['\\\\host\\share', ''],
+      ['\0vite:virtual', ''],
+    ])('extracts the package from %j', (request, expected) => {
+      expect(requestPackageName(request)).toBe(expected);
+    });
+  });
+
   describe('isVirtualModuleRequest', () => {
     it('should detect \\0-prefixed virtual modules', () => {
       expect(isVirtualModuleRequest('\0virtual:my-module')).toBe(true);

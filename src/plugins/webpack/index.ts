@@ -13,7 +13,11 @@ import {
 } from '../../core/resolver';
 import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
 import { createLogger, type Logger } from '../../utils/logger';
-import { isPathLikeRequest, isWebpackInternalRequest } from '../../utils/module-request';
+import {
+  isPathLikeRequest,
+  isWebpackInternalRequest,
+  requestPackageName,
+} from '../../utils/module-request';
 import { join } from 'node:path';
 
 /**
@@ -37,11 +41,6 @@ type ResolveOptions = NonNullable<ResolveData['resolveOptions']>;
 type ResolveCallback = (error?: Error | null) => void;
 
 const emptyResolveOptions: ResolveOptions = {};
-const packageRequest = /^(?:@[^/?#]+\/)?[^/?#]+/;
-
-function originalPackage(request: string): string {
-  return packageRequest.exec(request)?.[0] ?? '';
-}
 
 function eligible(request: string): boolean {
   return Boolean(request) && !isPathLikeRequest(request) && !isWebpackInternalRequest(request);
@@ -243,7 +242,7 @@ class CompilerResolution {
     // Resolve the verified alias from the host, preserving Webpack's exports
     // and dependency-type conditions even for linked packages outside it.
     resolveData.context = this.resolver.getOptions().projectRoot;
-    const alias = originalPackage(resolvedModule);
+    const alias = requestPackageName(resolvedModule);
     const version = alias && this.aliasVersions.get(alias);
     if (version) {
       const original = resolveData.resolveOptions ?? emptyResolveOptions;
@@ -269,7 +268,7 @@ class CompilerResolution {
     let versions: string[] | undefined;
     const build = getResolverBuild(this.resolver);
     for (const request of requests ?? moduleRequests(module)) {
-      if (!this.targets.has(originalPackage(request))) continue;
+      if (!this.targets.has(requestPackageName(request))) continue;
       importer ??= module.nameForCondition?.() ?? module.resource;
       if (build.peerProviderCheck(request, importer)) {
         (versions ??= []).push(JSON.stringify([request, this.resolver.getResolutionFingerprint()]));
@@ -425,7 +424,7 @@ class CompilerResolution {
           if (
             (!guarded && this.config.strict) ||
             this.config.hooks?.beforeResolve ||
-            (this.targets.size > 0 && this.targets.has(originalPackage(resolveData.request)))
+            (this.targets.size > 0 && this.targets.has(requestPackageName(resolveData.request)))
           ) {
             const peer =
               checks && this.resolver
