@@ -746,6 +746,37 @@ describe('diagnostics and deterministic offline operation', () => {
     expect(mappings.map((mapping) => mapping.originalName)).toEqual(['@scope/foo', 'scope-foo']);
   });
 
+  it.each([
+    { target: '@_scope/pkg', occupied: [], aliasName: 'aliased-_scope-pkg2' },
+    {
+      target: '@.scope/pkg',
+      occupied: ['aliased-.scope-pkg2'],
+      aliasName: 'aliased-.scope-pkg-2-7-16',
+    },
+    {
+      target: '@_scope/pkg',
+      occupied: ['aliased-_scope-pkg2', 'aliased-_scope-pkg-2-7-16'],
+      aliasName: 'aliased-_scope-pkg2-2',
+    },
+  ])('plans the valid alias $aliasName for $target with an empty prefix', async (test) => {
+    const { target, occupied, aliasName } = test;
+    const root = project({ dependencies: { legacy: '1.0.0', [target]: '3.0.0' } });
+    pkg(root, target, { version: '3.0.0' });
+    pkg(root, 'legacy', { peerDependencies: { [target]: '^2' } });
+    for (const name of occupied) pkg(root, name, {});
+    mockRegistry({ name: target, version: '2.7.16' });
+
+    const resolver = await createResolver({ ...baseOptions(root), aliasPrefix: '' });
+
+    expect(resolver.getAnalysisResult()?.aliasMappings).toEqual([
+      expect.objectContaining({
+        aliasName,
+        originalName: target,
+        installSpec: `${aliasName}@npm:${target}@2.7.16`,
+      }),
+    ]);
+  });
+
   it('recognizes local and workspace aliases that link to the same physical package', async () => {
     const root = project({
       workspaces: ['packages/*'],

@@ -1,4 +1,5 @@
 import semver from 'semver';
+import { DEFAULT_ALIAS_PREFIX } from '../constants';
 
 /**
  * 检查版本是否满足版本范围
@@ -111,7 +112,7 @@ export function createAliasInstallSpec(
  * 生成别名名称
  * 例如 vue + 2.6.14 -> vue2
  */
-export function generateAliasName(packageName: string, version: string): string {
+export function generateAliasName(packageName: string, version: string, prefix = ''): string {
   let major: number;
   try {
     major = semver.major(version);
@@ -120,6 +121,11 @@ export function generateAliasName(packageName: string, version: string): string 
     const m = version.match(/^(\d+)/);
     major = m ? Number(m[1]) : 0;
   }
-  const cleanName = packageName.replace(/^@/, '').replace(/\//g, '-');
-  return `${cleanName}${major}`;
+  return `${aliasNameStem(packageName, prefix)}${major}`;
+}
+
+export function aliasNameStem(packageName: string, prefix: string): string {
+  const stem = prefix + packageName.replace(/^@/, '').replace(/\//g, '-');
+  // A scope can start with '.' or '_' even though an unscoped alias cannot.
+  return /^[._]/.test(stem) ? DEFAULT_ALIAS_PREFIX + stem : stem;
 }

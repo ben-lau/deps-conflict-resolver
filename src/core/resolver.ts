@@ -8,7 +8,7 @@ import type {
   ResolutionExplanation,
   InstallReport,
 } from '../types/index';
-import { DEFAULT_NPM_REGISTRY } from '../constants';
+import { DEFAULT_ALIAS_PREFIX, DEFAULT_NPM_REGISTRY } from '../constants';
 import { bindLogScope, createLogger, withResolverLogging } from '../utils/logger';
 import {
   clearPackageJsonCache,
@@ -80,7 +80,7 @@ const peerOverrideWarningScope = new AsyncLocalStorage<Set<string> | undefined>(
 const DEFAULT_OPTIONS = {
   autoInstall: true,
   debug: false,
-  aliasPrefix: 'aliased-',
+  aliasPrefix: DEFAULT_ALIAS_PREFIX,
 } as const;
 
 interface AnalysisCandidate extends AnalyzedProject {
