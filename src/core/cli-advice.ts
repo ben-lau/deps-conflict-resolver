@@ -62,12 +62,9 @@ export function suggestEntryPackages(analysis: AnalysisResult, entries: string[]
       if (path[0] && names.has(path[0])) suggested.add(path[0]);
     }
   }
-  for (const { requestedBy } of analysis.missingFirstLevelPeers) {
-    const name = requestedBy.split('>', 1)[0];
-    if (name && names.has(name)) suggested.add(name);
-  }
   for (const diagnostic of analysis.diagnostics ?? []) {
     if (
+      diagnostic.code !== 'PEER_NOT_DECLARED' &&
       diagnostic.code !== 'TRANSITIVE_PEER_CONFLICT' &&
       diagnostic.code !== 'PEER_PROVIDER_MISMATCH' &&
       diagnostic.code !== 'PEER_PROVIDER_MISSING' &&
