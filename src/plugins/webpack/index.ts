@@ -1,4 +1,10 @@
-import type { Compiler, NormalModule, WebpackPluginInstance, ResolveData } from 'webpack';
+import type {
+  Compilation,
+  Compiler,
+  NormalModule,
+  WebpackPluginInstance,
+  ResolveData,
+} from 'webpack';
 import type { PluginConfig, AnalysisResult } from '../../types/index';
 import {
   assertSupportedOptions,
@@ -206,28 +212,28 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
    * 注意：这里直接使用别名包名作为新的请求，而不是转换为文件系统路径
    * 因为 webpack 5 的 ESM 模式需要模块请求而不是目录路径
    */
-  private handleResolve(resolveData: ResolveData): void {
+  private handleResolve(resolveData: ResolveData): VerifyPeerProvider | undefined {
     const { request, contextInfo } = resolveData;
 
     // 跳过非模块请求（相对路径、绝对路径）
-    if (!eligible(request)) return;
+    if (!eligible(request)) return undefined;
 
     if (!this.resolver || !this.initialized) {
-      return;
+      return undefined;
     }
 
     const importer = contextInfo.issuer || resolveData.context;
 
     // 检查是否需要重定向
     if (!importer) {
-      return;
+      return undefined;
     }
 
     const redirect = getResolverBuild(this.resolver).redirect(request, importer);
     const resolvedModule = redirect?.target;
 
     if (!resolvedModule) {
-      return;
+      return undefined;
     }
 
     if (this.config.debug) {
@@ -236,7 +242,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
 
     // 直接使用解析后的模块名（别名包名），而不是转换为文件系统路径
     resolveData.request = resolvedModule;
-    if (redirect.source === 'hook') return;
+    if (redirect.source === 'hook') return undefined;
     // Resolve the verified alias from the host, preserving Webpack's exports
     // and dependency-type conditions even for linked packages outside it.
     resolveData.context = this.resolver.getOptions().projectRoot;
@@ -255,6 +261,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       }
       resolveData.resolveOptions = options;
     }
+    return redirect.verify;
   }
 
   private moduleResolutionVersion(module: NormalModule, requests?: string[]): string {
@@ -294,14 +301,27 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
     // Webpack creates a factory for each compilation, including child compilers.
     // The factory also identifies direct compile() calls that prepare lazily.
     const verifyBuild = new WeakMap<NormalModuleFactory, () => void>();
+    const aliasFailures = new WeakMap<NormalModuleFactory, Error[]>();
     const guarded = Boolean(this.config.strict && compiler.hooks.afterCompile);
     const guardBuild = (factory: NormalModuleFactory) => {
       if (guarded && this.initialized && this.resolver && !verifyBuild.has(factory))
         verifyBuild.set(factory, getResolverBuild(this.resolver).guardGeneration());
     };
     compiler.hooks.afterCompile?.tap(PLUGIN_NAME, (compilation) => {
-      verifyBuild.get(compilation.params.normalModuleFactory)?.();
+      const factory = compilation.params.normalModuleFactory;
+      verifyBuild.get(factory)?.();
+      const failures = aliasFailures.get(factory);
+      if (failures) compilation.errors.push(...failures);
     });
+    if (this.config.strict) {
+      const hasAliasFailures = (compilation: Compilation): boolean =>
+        aliasFailures.has(compilation.params.normalModuleFactory) ||
+        compilation.children.some(hasAliasFailures);
+      // Webpack can emit on compilation errors in development and watch mode.
+      compiler.hooks.shouldEmit?.tap({ name: PLUGIN_NAME, stage: -Infinity }, (compilation) => {
+        return hasAliasFailures(compilation) ? false : undefined;
+      });
+    }
     compiler.hooks.beforeRun.tapPromise(PLUGIN_NAME, async () => {
       runPrepared = false;
       await this.initialize(compiler);
@@ -379,12 +399,24 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       // within this factory and retry at the start of the next compilation.
       let preparation: Promise<void> | undefined;
       let ready = compiler.watchMode || (compiler.running && runPrepared);
-      const peerChecks = this.config.strict
-        ? new WeakMap<ResolveData, VerifyPeerProvider>()
+      const checks = this.config.strict
+        ? new WeakMap<ResolveData, { alias?: VerifyPeerProvider; peer?: VerifyPeerProvider }>()
         : undefined;
-      if (peerChecks) {
+      if (checks) {
         nmf.hooks.afterResolve?.tap({ name: PLUGIN_NAME, stage: Infinity }, (data) => {
-          peerChecks.get(data)?.(data.createData.resource);
+          const check = checks.get(data);
+          if (!check) return undefined;
+          const resource = data.createData.resource;
+          try {
+            check.alias?.(resource);
+          } catch (error) {
+            let failures = aliasFailures.get(nmf);
+            if (!failures) aliasFailures.set(nmf, (failures = []));
+            failures.push(error as Error);
+            return false;
+          }
+          check.peer?.(resource);
+          return undefined;
         });
       }
       const fail = (error: unknown, callback: ResolveCallback) => {
@@ -402,17 +434,18 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
             this.config.hooks?.beforeResolve ||
             (this.targets.size > 0 && this.targets.has(originalPackage(resolveData.request)))
           ) {
-            if (peerChecks && this.resolver) {
-              const verify = getResolverBuild(this.resolver).peerProviderCheck(
-                resolveData.request,
-                resolveData.contextInfo.issuer || resolveData.context,
-              );
-              if (verify) {
-                resolveData.cacheable = false;
-                peerChecks.set(resolveData, verify);
-              }
+            const peer =
+              checks && this.resolver
+                ? getResolverBuild(this.resolver).peerProviderCheck(
+                    resolveData.request,
+                    resolveData.contextInfo.issuer || resolveData.context,
+                  )
+                : undefined;
+            const alias = this.handleResolve(resolveData);
+            if (checks && (alias || peer)) {
+              resolveData.cacheable = false;
+              checks.set(resolveData, { alias, peer });
             }
-            this.handleResolve(resolveData);
           }
         } catch (error) {
           return fail(error, callback);

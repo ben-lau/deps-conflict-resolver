@@ -13,6 +13,7 @@ import {
   iterateParentDirs,
   type PackageLookupTrace,
 } from '../utils/fs';
+import { requestPackageName } from '../utils/module-request';
 import { isValidRange, isValidVersion, satisfies } from '../utils/semver';
 import {
   matchesProvider,
@@ -129,6 +130,55 @@ function readResolvedProvider(
     }
   }
   return { manifest: undefined, path: resolvedPath };
+}
+
+type DescribedAliasProvider = readonly [alias: string, path: string, manifest: PackageJson | null];
+
+export function createAliasProviderVerifier(
+  providers: readonly DescribedAliasProvider[],
+  moduleRealPath: (path: string) => string | undefined,
+  readManifest: (directory: string) => PackageJson | null,
+) {
+  const byAlias = new Map(
+    providers.map(([alias, path, manifest]) => [
+      alias,
+      { path, directory: normalizePath(path), identity: describeIdentity(manifest) },
+    ]),
+  );
+
+  return (
+    request: string,
+    importer: string | undefined,
+    target: string,
+  ): VerifyPeerProvider | undefined => {
+    const alias = requestPackageName(target);
+    const expected = byAlias.get(alias);
+    if (!expected) return undefined;
+    return (resolvedPath) => {
+      const physicalPath =
+        resolvedPath && isAbsolute(resolvedPath) ? moduleRealPath(resolvedPath) : undefined;
+      if (physicalPath && isWithinPackage(normalizePath(physicalPath), expected.directory)) return;
+
+      const { manifest, path } = readResolvedProvider(physicalPath, resolvedPath, readManifest);
+      const location = physicalPath ?? resolvedPath ?? '(unresolved)';
+      const actual = manifest ? `${describeIdentity(manifest)} at ${path} (${location})` : location;
+      const origin = importer ?? '(unknown importer)';
+      throw new ResolutionError([
+        {
+          code: 'PEER_PROVIDER_MISMATCH',
+          severity: 'error',
+          packageName: requestPackageName(request),
+          aliases: [alias],
+          importerPaths: importer ? [importer] : undefined,
+          message: `Request "${request}" from "${origin}" was redirected to "${target}". Expected ${expected.identity} at ${expected.path} but resolved to ${actual}.`,
+        },
+      ]);
+    };
+  };
+}
+
+function describeIdentity(manifest: Pick<PackageJson, 'name' | 'version'> | null | undefined) {
+  return (manifest?.name ?? '(unnamed package)') + '@' + (manifest?.version ?? '(unknown version)');
 }
 
 /** Check pending peer requirements against the file resolved by the bundler. */
