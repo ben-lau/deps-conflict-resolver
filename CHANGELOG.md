@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.6.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.1...v1.6.2) (2027-02-09)
+
+
+### Bug Fixes
+
+* **core:** isolate published analysis results ([038eba9](https://github.com/ben-lau/deps-conflict-resolver/commit/038eba9d0e17ace82a0d18c2bb9ae06bc7dc709d))
+* **core:** verify installed alias peer identity ([a76f45e](https://github.com/ben-lau/deps-conflict-resolver/commit/a76f45ef98949c5282b4b936c21b7447418dda36))
+* **webpack:** retry preparation on the next build ([48a70d8](https://github.com/ben-lau/deps-conflict-resolver/commit/48a70d8e7a1d6f67c537270b7b53e21ddef1227b))
+
 ## [1.6.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.0...v1.6.1) (2027-02-06)
 
 
