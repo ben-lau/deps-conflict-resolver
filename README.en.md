@@ -148,14 +148,11 @@ The plugin supports automatic detection of the package manager and registry:
 2. Lock file presence (`pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` → npm)
 3. Falls back to npm
 
-**Registry Detection Priority:**
+**Registry Detection**
 
-1. `npm_config_registry` and `NPM_CONFIG_REGISTRY` environment variables (Yarn checks `YARN_NPM_REGISTRY_SERVER` first)
-2. Project configuration (Yarn checks `.yarnrc.yml` before `.npmrc`)
-3. User-level `.npmrc` and pnpm's `.pnpmrc`
-4. Falls back to `https://registry.npmjs.org`
+Modern Yarn uses the scope registry in `.yarnrc.yml` when configured. Otherwise it checks `YARN_NPM_REGISTRY_SERVER` and the global `npmRegistryServer`, then defaults to `https://registry.yarnpkg.com`. npm, pnpm, and Yarn Classic use the registry from environment variables and project or user configuration, with `https://registry.npmjs.org` as the default.
 
-Version queries use the detected registry. Alias installation inherits the package manager's own configuration. An explicit `registry` applies to both version queries and installation. Yarn Classic cannot override scope keys containing underscores or dots through environment variables. If the effective scope registry differs, align the exact scope registry in `.npmrc` before installing.
+Version queries use the detected registry. Alias installation inherits the package manager's own configuration. An explicit `registry` applies to both version queries and installation. With Modern Yarn, align a scope's `npmRegistryServer` with the explicit registry before installing. With Yarn Classic, scopes containing underscores or dots must match the explicit registry in `.npmrc`.
 
 ## Diagnose, Prepare, and Build Offline
 
@@ -223,7 +220,7 @@ If you used the preview, replace `preparedPlan: true` in your build configuratio
 
 `doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entries and their direct dependencies. For linked entries, it checks required peers from the consumer's physical directory. In strict builds, Vite and Webpack validate requests that the installed tree could not verify when they resolve the import, allowing a compatible provider supplied by the bundler. A build can pass when it never resolves that import. `doctor --strict` still reports required peers missing from the installed tree. Explicit `excludeRedirects` delegates matching requests to the bundler and warns when the known native provider is incompatible.
 
-Online metadata queries honor `@scope:registry` and host- and path-scoped `_authToken` settings in `.npmrc`, including environment variable substitution. An explicit registry takes precedence. If a Modern Yarn scope defines a different `npmRegistryServer`, align it with the explicit registry before installing aliases.
+Online metadata queries support `@scope:registry` and `_authToken` in `.npmrc`, as well as Modern Yarn's `npmScopes`, `npmRegistries`, and their `npmAuthToken` or `npmAuthIdent` credentials. Credentials support environment variable substitution. Queries send credentials only to the matching registry and reject redirects on authenticated requests.
 
 Vite's ssr='auto' adds affected packages and active aliases to ssr.noExternal. During development it also includes them in SSR pre-bundling with the same alias resolution rules, redirecting both CommonJS require and ESM import requests. The default is ssr='manual'. Existing noExternal=true and SSR optimizer settings are preserved and merged. Explicit ssr.external entries retain Vite's own precedence; avoid externalizing affected packages or disabling SSR pre-bundling when automatic redirection is needed.
 

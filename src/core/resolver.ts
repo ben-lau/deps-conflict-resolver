@@ -157,6 +157,7 @@ function inputKey(options: DepsConflictResolverOptions): string | undefined {
     NPM_CONFIG_REGISTRY,
     npm_config_registry,
     YARN_NPM_REGISTRY_SERVER,
+    YARN_RC_FILENAME,
   } = process.env;
   try {
     const data = JSON.stringify([
@@ -168,6 +169,7 @@ function inputKey(options: DepsConflictResolverOptions): string | undefined {
       NPM_CONFIG_REGISTRY,
       npm_config_registry,
       YARN_NPM_REGISTRY_SERVER,
+      YARN_RC_FILENAME,
     ]);
     return createHash('sha256').update(data).digest('hex');
   } catch {

@@ -5,6 +5,7 @@ import { currentDependencyInputs } from '../utils/dependency-inputs';
 import { LruCache } from '../utils/lru-cache';
 import type { PreparationMetrics } from '../utils/preparation-metrics';
 import { loadNpmrcSettings, registryToken } from './npmrc-settings';
+import { loadYarnRegistrySettings } from './yarnrc-settings';
 
 const logger = createLogger('npm-registry');
 
@@ -34,8 +35,6 @@ async function fetchWithTimeout<T>(
   consumeResponse: (response: Response) => Promise<T>,
   metrics?: PreparationMetrics,
 ): Promise<T> {
-  // Registry responses can change without a corresponding filesystem change.
-  currentDependencyInputs()?.invalidate();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), DEFAULT_NPM_REGISTRY_TIMEOUT_MS);
   const start = performance.now();
@@ -59,7 +58,7 @@ async function fetchWithTimeout<T>(
 async function fetchPackageInfo(
   packageName: string,
   url: URL,
-  token: string | undefined,
+  authorization: string | undefined,
   metrics?: PreparationMetrics,
 ): Promise<NpmPackageInfo> {
   try {
@@ -67,7 +66,7 @@ async function fetchPackageInfo(
 
     const { response, data } = await fetchWithTimeout(
       url.href,
-      requestOptions('application/vnd.npm.install-v1+json', token),
+      requestOptions('application/vnd.npm.install-v1+json', authorization),
       async (fetchedResponse) => {
         if (!fetchedResponse.ok) {
           return { response: fetchedResponse, data: null };
@@ -130,10 +129,10 @@ async function fetchPackageInfo(
   }
 }
 
-function requestOptions(accept: string, token?: string): RequestInit {
+function requestOptions(accept: string, authorization?: string): RequestInit {
   // A redirect can leave the configured registry path, even on the same host.
-  return token
-    ? { headers: { Accept: accept, Authorization: 'Bearer ' + token }, redirect: 'error' }
+  return authorization
+    ? { headers: { Accept: accept, Authorization: authorization }, redirect: 'error' }
     : { headers: { Accept: accept } };
 }
 
@@ -142,7 +141,8 @@ export class NpmRegistryClient implements RegistryClient {
   private readonly packageCache = new Map<string, NpmPackageInfo>();
   private readonly manifestCache = new LruCache<string, PackageJson>({ maxEntries: 200 });
 
-  private settings?: Promise<ReadonlyMap<string, string>>;
+  private npmSettings?: Promise<ReadonlyMap<string, string>>;
+  private yarnSettings?: ReturnType<typeof loadYarnRegistrySettings>;
 
   constructor(
     private readonly metrics?: PreparationMetrics,
@@ -153,13 +153,21 @@ export class NpmRegistryClient implements RegistryClient {
   ) {}
 
   private async endpoint(packageName: string, registry: string, version?: string) {
-    if (this.project) {
-      this.settings ??= loadNpmrcSettings(this.project.projectRoot, this.project.packageManager);
+    // Registry responses and credentials can change without a filesystem edit.
+    currentDependencyInputs()?.invalidate();
+    const yarn =
+      this.project?.packageManager === 'yarn'
+        ? await (this.yarnSettings ??= loadYarnRegistrySettings(this.project.projectRoot))
+        : undefined;
+    if (!yarn && this.project) {
+      this.npmSettings ??= loadNpmrcSettings(this.project.projectRoot, this.project.packageManager);
     }
-    const settings = await this.settings;
+    const npm = await this.npmSettings;
     const scope = packageName.startsWith('@') ? packageName.split('/', 1)[0] : undefined;
+    const override = this.project?.registryOverride;
+    const yarnEndpoint = yarn?.endpoint(scope?.slice(1), override);
     const configured =
-      this.project?.registryOverride ?? (scope && settings?.get(scope + ':registry')) ?? registry;
+      yarnEndpoint?.registry ?? override ?? (scope && npm?.get(scope + ':registry')) ?? registry;
     let base: URL;
     try {
       base = new URL(configured);
@@ -182,15 +190,19 @@ export class NpmRegistryClient implements RegistryClient {
       '/' +
       encodedName +
       (version === undefined ? '' : '/' + encodeURIComponent(version));
-    return { url: base, token: settings && registryToken(base, settings) };
+    const token = npm && registryToken(base, npm);
+    return {
+      url: base,
+      authorization: yarnEndpoint?.authorization ?? (token && 'Bearer ' + token),
+    };
   }
 
   async fetchAllVersions(packageName: string, registry: string): Promise<string[]> {
     const key = `${registry}\0${packageName}`;
     let info = this.packageCache.get(key);
     if (!info) {
-      const { url, token } = await this.endpoint(packageName, registry);
-      info = await fetchPackageInfo(packageName, url, token, this.metrics);
+      const { url, authorization } = await this.endpoint(packageName, registry);
+      info = await fetchPackageInfo(packageName, url, authorization, this.metrics);
       this.packageCache.set(key, info);
     }
     return info.versions;
@@ -215,10 +227,10 @@ export class NpmRegistryClient implements RegistryClient {
     const key = `${registry}\0${packageName}\0${version}`;
     const cached = this.getCachedManifest(packageName, version, registry);
     if (cached) return cached;
-    const { url, token } = await this.endpoint(packageName, registry, version);
+    const { url, authorization } = await this.endpoint(packageName, registry, version);
     const manifest = await fetchWithTimeout(
       url.href,
-      requestOptions('application/json', token),
+      requestOptions('application/json', authorization),
       async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return (await response.json()) as PackageJson;

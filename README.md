@@ -148,12 +148,9 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 2. lock 文件存在性（`pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` → npm）
 3. 默认使用 npm
 
-**Registry 检测优先级：**
+**Registry 检测**
 
-1. `npm_config_registry`、`NPM_CONFIG_REGISTRY` 环境变量（Yarn 优先读取 `YARN_NPM_REGISTRY_SERVER`）
-2. 项目配置（Yarn 优先读取 `.yarnrc.yml`，其次读取 `.npmrc`）
-3. 用户级 `.npmrc` 和 pnpm 的 `.pnpmrc`
-4. 默认使用 `https://registry.npmjs.org`
+现代 Yarn 优先使用 `.yarnrc.yml` 中的 scope 源。没有 scope 源时，按 `YARN_NPM_REGISTRY_SERVER`、`.yarnrc.yml` 中的全局 `npmRegistryServer`、`https://registry.yarnpkg.com` 的顺序查找。npm、pnpm 和 Yarn Classic 从环境变量和项目或用户的配置中检测 registry，默认使用 `https://registry.npmjs.org`。
 
 版本查询使用自动检测的结果，别名安装继承包管理器自己的配置。显式设置 `registry` 时，版本查询和别名安装优先使用该设置。使用现代 Yarn 时，如目标 scope 的 `npmRegistryServer` 与显式地址冲突，安装前需先将两者对齐。Yarn Classic 无法通过环境变量覆盖含下划线或点号的 scope 键，遇到冲突时请在 `.npmrc` 中对齐该 scope 的源地址。
 
@@ -223,7 +220,7 @@ pnpm exec deps-conflict-resolver doctor --config ./legacy-deps.json --offline --
 
 `doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
 
-在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 及对应主机和路径下的 `_authToken`，支持环境变量插值。
+在线元数据查询支持 `.npmrc` 中的 `@scope:registry` 和 `_authToken`，以及现代 Yarn 的 `npmScopes`、`npmRegistries` 和对应的 `npmAuthToken` 或 `npmAuthIdent`。凭据支持环境变量插值。查询只向匹配的 registry 发送凭据，含凭据的请求会拒绝重定向。
 
 Vite 的 ssr='auto' 会把受影响的包和有效 alias 加入 ssr.noExternal，开发时也将它们加入 SSR 预构建并使用相同的 alias 解析规则，使 CommonJS 的 require 和 ESM 的 import 都能重定向。默认 ssr='manual'，由使用者配置。已有 noExternal=true 和 SSR 预构建配置会合并保留。显式 ssr.external 仍遵循 Vite 自身的优先级；需要自动重定向时，应避免同时外置这些包或禁用 SSR 预构建。
 
