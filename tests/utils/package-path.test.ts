@@ -13,7 +13,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DependencyInputs } from '../../src/utils/dependency-inputs';
-import { clearPackageJsonCache, findPackagePath } from '../../src/utils/fs';
+import {
+  clearPackageJsonCache,
+  findPackagePath,
+  type PackageLookupTrace,
+} from '../../src/utils/fs';
 
 const roots: string[] = [];
 function root(): string {
@@ -39,35 +43,73 @@ it('preserves package self-reference ahead of another installed package with the
 });
 
 it.each([false, true])(
-  'uses Node lookup order instead of nested node_modules/node_modules: hiddenManifest=%s',
+  'locates a hoisted scoped manifest using Node lookup order (hiddenManifest=%s)',
   (hiddenManifest) => {
+    const name = '@scope/provider';
+    const request = name + '/package.json';
     const directory = root();
     const consumer = join(directory, 'node_modules/consumer');
     pkg(consumer, { name: 'consumer' });
-    const provider = join(directory, 'node_modules/provider');
-    pkg(provider, { name: 'provider', ...(hiddenManifest ? { exports: './index.js' } : {}) });
-    pkg(join(directory, 'node_modules/node_modules/provider'), { name: 'wrong-provider' });
-    expect(findPackagePath('provider', consumer)).toBe(provider);
+    const provider = join(directory, 'node_modules', name);
+    const manifest = join(provider, 'package.json');
+    pkg(provider, { name, ...(hiddenManifest ? { exports: './index.js' } : {}) });
+    writeFileSync(join(provider, 'index.js'), 'module.exports = {};');
+    pkg(join(directory, 'node_modules/node_modules', name), { name: 'wrong-provider' });
+
+    const nativeRequire = createRequire(join(consumer, 'package.json'));
+    if (hiddenManifest) {
+      expect(() => nativeRequire.resolve(request)).toThrow(
+        expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }),
+      );
+    } else {
+      expect(nativeRequire.resolve(request)).toBe(manifest);
+    }
+
+    const trace: PackageLookupTrace = { missing: new Map() };
+    const nearer = join(consumer, 'node_modules');
+    expect(findPackagePath(name, consumer, undefined, trace)).toBe(provider);
+    expect(trace).toEqual({
+      manifest,
+      missing: new Map([[join(nearer, request), nearer]]),
+    });
   },
 );
 
-it('refreshes a scoped alias after relinking even when Node has resolved its old target', () => {
-  const directory = root();
-  pkg(directory, { name: 'host' });
-  const old = join(directory, 'store/old');
-  const fresh = join(directory, 'store/fresh');
-  pkg(old, { name: 'provider', version: '1.0.0' });
-  pkg(fresh, { name: 'provider', version: '2.0.0' });
-  const link = join(directory, 'node_modules/@compat/provider');
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(old, link, 'junction');
-  createRequire(join(directory, 'package.json')).resolve('@compat/provider/package.json');
-  expect(findPackagePath('@compat/provider', directory)).toBe(old);
-  unlinkSync(link);
-  symlinkSync(fresh, link, 'junction');
-  clearPackageJsonCache();
-  expect(findPackagePath('@compat/provider', directory)).toBe(fresh);
-});
+it.each(['retargeted', 'removed'])(
+  'uses the current installation after a scoped alias link is %s',
+  (change) => {
+    const directory = root();
+    const name = '@compat/dcr-test-provider';
+    pkg(directory, { name: 'host' });
+    const old = join(directory, 'store/old');
+    const fresh = join(directory, 'store/fresh');
+    pkg(old, { name: 'provider', version: '1.0.0' });
+    pkg(fresh, { name: 'provider', version: '2.0.0' });
+    const modules = join(directory, 'node_modules');
+    const link = join(modules, name);
+    const manifest = join(link, 'package.json');
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(old, link, 'junction');
+    const nativeRequire = createRequire(join(directory, 'package.json'));
+    expect(nativeRequire.resolve(name + '/package.json')).toBe(join(old, 'package.json'));
+
+    const inputs = new DependencyInputs();
+    const trace: PackageLookupTrace = { missing: new Map() };
+    expect(inputs.record(() => findPackagePath(name, directory, undefined, trace))).toBe(old);
+    expect(trace.manifest).toBe(manifest);
+    expect(inputs.matches()).toBe(true);
+
+    unlinkSync(link);
+    const target = change === 'retargeted' ? fresh : null;
+    if (target) symlinkSync(target, link, 'junction');
+    expect(inputs.matches()).toBe(false);
+
+    const nextTrace: PackageLookupTrace = { missing: new Map() };
+    expect(findPackagePath(name, directory, undefined, nextTrace)).toBe(target);
+    expect(nextTrace.manifest).toBe(target ? manifest : undefined);
+    expect(nextTrace.missing.get(manifest)).toBe(target ? undefined : modules);
+  },
+);
 
 it('checks a newly created lookup directory for a different package outside preparation', () => {
   const directory = root();
@@ -78,6 +120,31 @@ it('checks a newly created lookup directory for a different package outside prep
   pkg(provider, { name: 'second', version: '1.0.0' });
   expect(findPackagePath('second', directory)).toBe(provider);
 });
+
+it.each(['directory', 'manifest'])(
+  'observes a missing %s ahead of the hoisted package',
+  (missing) => {
+    const workspace = root();
+    const app = join(workspace, 'app');
+    const modules = join(app, 'node_modules');
+    const nearer = join(modules, 'provider');
+    const hoisted = join(workspace, 'node_modules/provider');
+    pkg(app, { name: 'app' });
+    pkg(hoisted, { name: 'provider' });
+    if (missing === 'manifest') mkdirSync(modules);
+
+    const inputs = new DependencyInputs();
+    expect(inputs.record(() => findPackagePath('provider', app))).toBe(hoisted);
+    expect(inputs.includes(missing === 'directory' ? modules : join(nearer, 'package.json'))).toBe(
+      true,
+    );
+    expect(inputs.matches()).toBe(true);
+
+    pkg(nearer, { name: 'provider' });
+    expect(inputs.matches()).toBe(false);
+    expect(findPackagePath('provider', app)).toBe(nearer);
+  },
+);
 
 it.runIf(process.platform !== 'win32')(
   'skips a looping package directory when looking for metadata',
@@ -109,8 +176,14 @@ it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
 
     chmodSync(modules, 0o600);
     try {
-      expect(findPackagePath('provider', app)).toBe(hoisted);
-      expect(findPackagePath('missing-provider', app)).toBeNull();
+      const inputs = new DependencyInputs();
+      expect(
+        inputs.record(() => [
+          findPackagePath('provider', app),
+          findPackagePath('missing-provider', app),
+        ]),
+      ).toEqual([hoisted, null]);
+      expect(inputs.reusable).toBe(false);
     } finally {
       chmodSync(modules, 0o700);
     }
