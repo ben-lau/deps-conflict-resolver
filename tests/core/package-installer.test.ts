@@ -742,7 +742,10 @@ describe('PackageInstaller', () => {
       });
     });
 
-    it('should preserve the legacy timeout error when the adapter times out', async () => {
+    it.each([
+      { timeoutMs: undefined, seconds: 120 },
+      { timeoutMs: 3500, seconds: 3.5 },
+    ])('reports the effective timeout of $seconds seconds', async ({ timeoutMs, seconds }) => {
       vi.mocked(fileExists).mockReturnValue(false);
       const packageManager: PackageManagerAdapter = {
         install: vi.fn().mockResolvedValue({
@@ -751,6 +754,7 @@ describe('PackageInstaller', () => {
           stdout: '',
           stderr: 'partial output before timeout',
           timedOut: true,
+          timeoutMs,
         } satisfies PackageManagerRunResult),
       };
       const injectedInstaller = new PackageInstaller(mockOptions, packageManager);
@@ -765,7 +769,7 @@ describe('PackageInstaller', () => {
 
       const result = await injectedInstaller.installAliases([mapping]);
 
-      expect(result.errors).toEqual(['Install timeout after 120s']);
+      expect(result.errors).toEqual(['Install timeout after ' + seconds + 's']);
     });
   });
 });

@@ -1,3 +1,4 @@
+import { parseRegistryUrl } from '../utils/registry-url';
 import type { NpmPackageInfo, PackageJson, ResolvedOptions } from '../types/index';
 import { createLogger } from '../utils/logger';
 import { DEFAULT_NPM_REGISTRY_TIMEOUT_MS } from '../constants';
@@ -168,15 +169,7 @@ export class NpmRegistryClient implements RegistryClient {
       yarnEndpoint?.registry ?? override ?? (scope && npm?.get(scope + ':registry')) ?? registry;
     let base: URL;
     try {
-      base = new URL(configured);
-      if (
-        !['https:', 'http:'].includes(base.protocol) ||
-        base.username ||
-        base.password ||
-        base.search ||
-        base.hash
-      )
-        throw new Error('Invalid registry address');
+      base = parseRegistryUrl(configured);
     } catch {
       throw new Error('Invalid registry address for ' + packageName);
     }
