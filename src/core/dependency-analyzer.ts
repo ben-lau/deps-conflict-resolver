@@ -63,6 +63,8 @@ import {
 } from './alias-peer-resolver';
 import { validateSharedPeerContexts } from './shared-peer-contexts';
 import {
+  delegatesPeerProvider,
+  hasPrivatePeerProvider,
   validateInstalledPeerProviders,
   type RequiredPeerProviderCheck,
 } from './installed-peer-providers';
@@ -339,7 +341,11 @@ export class DependencyAnalyzer {
 
       // 3. 分析冲突（只检测与主工程已声明依赖的版本冲突），同时记录缺失的 peer 依赖
       const missingFirstLevelPeers: AnalysisResult['missingFirstLevelPeers'] = [];
-      const peerConflicts = this.analyzePeerConflicts(peerDepsMap, missingFirstLevelPeers);
+      const peerConflicts = this.analyzePeerConflicts(
+        peerDepsMap,
+        missingFirstLevelPeers,
+        options?.deferRequiredPeerCheck,
+      );
 
       // 4. 生成别名映射（只为需要安装别名的冲突生成）
       //    会收集完整依赖树用于重定向判断
@@ -523,28 +529,19 @@ export class DependencyAnalyzer {
     return peerDepsMap;
   }
 
-  /**
-   * 检查某个宿主未声明的 peer 请求是否已由其所属的中间 workspace 包自洽封装并满足。
-   * 仅当请求链路上的祖先 workspace 包在 dependencies/optionalDependencies 中显式声明了该包，
-   * 且从请求包物理路径解析到的满足范围的真实安装包与该声明祖先实际解析到的物理目录一致时返回 true
-   * （避免把 pnpm/npm hoist 幽灵依赖误判为祖先 workspace 已提供）。
-   */
-  private isSatisfiedByOwningWorkspace(
+  /** A compatible provider can be owned by a declaring workspace or the consumer's installation. */
+  private getPeerProviderOwnership(
     packageName: string,
-    { request, ownerPath }: EntryPeerRequest,
-    resolvedRange: string,
-  ): boolean {
+    importerPath: string,
+    ownerPath: string,
+    provider: InstalledPackageNode,
+  ): 'workspace' | 'private' | undefined {
     const graph = this.dependencyGraph!;
     const host = canonicalPath(this.options.projectRoot);
-    const owner = canonicalPath(ownerPath);
-    if (owner === host || !request.packagePath) return false;
-    const entry = graph.nodes.get(request.packagePath);
-    const provider = entry && this.findGraphChildNode(entry, packageName);
-    if (!provider || !matchesProvider(provider.manifest, packageName, resolvedRange)) return false;
 
     // The displayed path represents one route to this owner. Check every
     // installed ownership edge, including shared ancestors reached by cycles.
-    const pending = [owner];
+    const pending = [canonicalPath(ownerPath)];
     const visited = new Set([host]);
     while (pending.length > 0) {
       const directory = pending.pop()!;
@@ -553,14 +550,14 @@ export class DependencyAnalyzer {
       const declared = getRuntimeDependencySpec(readPackageJsonCached(directory), packageName);
       if (typeof declared === 'string') {
         const alias = parseNpmAlias(declared);
-        if (!alias || alias[0] === packageName) {
+        if ((alias?.[0] ?? packageName) === provider.manifest.name) {
           const resolved = findPackagePath(packageName, directory);
-          if (resolved && canonicalPath(resolved) === provider.id) return true;
+          if (resolved && canonicalPath(resolved) === provider.id) return 'workspace';
         }
       }
       for (const { from } of graph.workspaceParents.get(directory) ?? []) pending.push(from);
     }
-    return false;
+    return hasPrivatePeerProvider(packageName, importerPath, provider.id) ? 'private' : undefined;
   }
 
   /**
@@ -570,13 +567,13 @@ export class DependencyAnalyzer {
   private analyzePeerConflicts(
     peerDepsMap: Map<string, EntryPeerRequest[]>,
     missingFirstLevelPeers?: AnalysisResult['missingFirstLevelPeers'],
+    deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void,
   ): PeerConflict[] {
     const conflicts: PeerConflict[] = [];
 
     for (const [packageName, entries] of peerDepsMap) {
       const requestedBy = entries.map(({ request }) => request);
-      // 仅当主工程声明了该 peer 包时，才认为“主工程版本”有意义并允许自动安装别名。
-      // 否则：即使 node_modules 可 resolve 到该包（例如 pnpm peer/hoist 带来的间接可见），也应当视为“未声明”，只提示 missing，不触发安装。
+      // 只有宿主声明的 peer 才参与宿主版本冲突和自动安装别名。
       const isDeclared = this.isDeclaredInMainProject(packageName);
 
       // 获取主工程已安装的版本（从 node_modules 读取实际版本）
@@ -616,24 +613,52 @@ export class DependencyAnalyzer {
         }
 
         if (mainVersion && satisfies(mainVersion, resolvedRange)) continue;
-        if (!isDeclared && this.isSatisfiedByOwningWorkspace(packageName, entry, resolvedRange))
-          continue;
-        conflictingRanges.push({ ...request, requiredRange: resolvedRange });
         if (!isDeclared) {
           const { packagePath: importerPath } = request;
           const requester = request.path.join('>');
-          const importer = importerPath && this.dependencyGraph?.nodes.get(importerPath);
+          const importer = importerPath ? this.dependencyGraph?.nodes.get(importerPath) : undefined;
           const provider = importer && this.findGraphChildNode(importer, packageName);
+          const compatible =
+            provider?.manifest.name &&
+            isValidVersion(provider.version) &&
+            isValidRange(resolvedRange)
+              ? matchesProvider(provider.manifest, expectedName, resolvedRange)
+              : undefined;
+          if (importerPath && provider && compatible) {
+            const ownership = this.getPeerProviderOwnership(
+              packageName,
+              importerPath,
+              entry.ownerPath,
+              provider,
+            );
+            if (ownership) {
+              if (
+                ownership === 'private' &&
+                deferRequiredPeerCheck &&
+                !delegatesPeerProvider(
+                  this.options.excludeRedirects[packageName],
+                  request.path.at(-1),
+                  importer?.manifest.name,
+                )
+              ) {
+                deferRequiredPeerCheck({
+                  packageName,
+                  importerPath,
+                  requester,
+                  expectedName,
+                  range: resolvedRange,
+                  expectedProviderPath: provider.id,
+                });
+              }
+              continue;
+            }
+          }
           const installedProvider = provider
             ? {
                 path: provider.packagePath,
                 name: provider.manifest.name,
                 version: provider.manifest.version,
-                ...(provider.manifest.name &&
-                  isValidVersion(provider.version) &&
-                  isValidRange(resolvedRange) && {
-                    compatible: matchesProvider(provider.manifest, expectedName, resolvedRange),
-                  }),
+                ...(compatible !== undefined && { compatible }),
               }
             : undefined;
           undeclaredRequests.push({
@@ -651,6 +676,7 @@ export class DependencyAnalyzer {
             });
           }
         }
+        conflictingRanges.push({ ...request, requiredRange: resolvedRange });
       }
       if (mainVersion && conflictingRanges.length > 0) {
         conflictingRanges = this.excludeClosedPeerContexts(

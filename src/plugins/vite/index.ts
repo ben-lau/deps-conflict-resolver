@@ -786,7 +786,12 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           ...resolveOptions,
           skipSelf: true,
         }).then((result) => {
-          verify?.(result?.id, Boolean(result?.external));
+          if (verify) {
+            // The CommonJS plugin can return a proxy for an already resolved file.
+            const commonjs = result?.meta?.commonjs as { resolved?: { id?: unknown } } | undefined;
+            const file = commonjs?.resolved?.id;
+            verify(typeof file === 'string' ? file : result?.id, Boolean(result?.external));
+          }
           if (!result && resolved) throw new Error('Cannot resolve active alias: ' + resolved);
           return result;
         });

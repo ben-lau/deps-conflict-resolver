@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -150,14 +151,18 @@ describe('doctor and prepare commands', () => {
   });
 
   it('shows the installed provider for each undeclared peer request and summarizes it once', async () => {
-    const entries = { compatible: '1.2.0', incompatible: '2.0.0', absent: undefined };
+    const entries = { hoisted: '1.2.0', incompatible: '2.0.0', absent: undefined };
+    const physicalRoot = realpathSync(root);
     const peerRequests = Object.entries(entries).map(([name, version]) => {
-      const importerPath = join(realpathSync(root), 'node_modules', name);
+      const hoisted = name === 'hoisted';
+      const owner = hoisted ? join(physicalRoot, 'parent-installation') : physicalRoot;
+      const importerPath = join(owner, 'node_modules', name);
       mkdirSync(importerPath, { recursive: true });
       writeFileSync(
         join(importerPath, 'package.json'),
         JSON.stringify({ name, version: '1.0.0', peerDependencies: { runtime: '^1' } }),
       );
+      if (hoisted) symlinkSync(importerPath, join(physicalRoot, 'node_modules', name), 'junction');
       const request: NonNullable<ResolverDiagnostic['peerRequests']>[number] = {
         requestedBy: name,
         importerPath,
@@ -165,14 +170,14 @@ describe('doctor and prepare commands', () => {
         requiredRange: '^1',
       };
       if (version) {
-        const path = join(importerPath, 'node_modules/runtime');
+        const path = join(hoisted ? owner : importerPath, 'node_modules/runtime');
         mkdirSync(path, { recursive: true });
         writeFileSync(join(path, 'package.json'), JSON.stringify({ name: 'runtime', version }));
         request.installedProvider = {
           path,
           name: 'runtime',
           version,
-          compatible: name === 'compatible',
+          compatible: hoisted,
         };
       }
       return request;
@@ -197,6 +202,7 @@ describe('doctor and prepare commands', () => {
     expect(stdout).toContain('Installed provider runtime@1.2.0');
     expect(stdout).toContain('Installed provider runtime@2.0.0');
     expect(stdout).toContain('No installed provider could be verified');
+    expect(stdout).toContain('A compatible provider found only through hoisting');
     expect(warn).not.toHaveBeenCalled();
 
     const resolver = await createResolver({ projectRoot: root, dependencies, offline: true });

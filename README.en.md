@@ -210,9 +210,11 @@ If you used the preview, replace `preparedPlan: true` in your build configuratio
 
 `doctor --timings`, `prepare --timings`, and the core `getTimings()` report phase durations and filesystem probes during analysis. Durations can overlap. Vite's `debug: true` also logs the duration and cache key of optimizer runs.
 
-`PEER_NOT_DECLARED` reports a missing host declaration. For each consumer, `doctor` shows its physical directory, required range, and the provider observed in the installed tree. It shows whether the provider satisfies the range when that can be verified. The JSON report exposes this evidence in `peerRequests`. Strict mode reports the missing declaration even when the consumer currently resolves a compatible provider.
+When the host omits a required peer, strict mode checks whether the consumer's installation provides it. A compatible provider can come from the consumer's own `node_modules`, from the instance's `node_modules` in pnpm's default isolated layout, or from an owning workspace that declares and resolves the same package instance. A provider visible solely through hoisting still needs a declaration, including providers found in pnpm's shared `.pnpm/node_modules` directory.
 
-`doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entries and their direct dependencies. For linked entries, it checks required peers from the consumer's physical directory. In strict builds, Vite and Webpack validate requests that the installed tree could not verify when they resolve the import, allowing a compatible provider supplied by the bundler. A build can pass when it never resolves that import. `doctor --strict` still reports required peers missing from the installed tree. Explicit `excludeRedirects` delegates matching requests to the bundler and warns when the known native provider is incompatible.
+`PEER_NOT_DECLARED` reports a missing host declaration when ownership or compatibility cannot be verified. For each consumer, `doctor` shows its physical directory, required range, and the provider observed in the installed tree. The JSON report exposes this evidence in `peerRequests`, including compatibility when it can be determined.
+
+`doctor` suggests next steps for diagnostics and warns about incompatible optional peers visible to configured entries and their direct dependencies. For linked entries, it checks required peers from the consumer's physical directory. In strict builds, Vite and Webpack validate requests that the installed tree could not verify when they resolve the import, allowing a compatible provider supplied by the bundler. They also check that privately supplied undeclared peers resolve to the verified package instance. A build can pass when it never resolves that import. `doctor --strict` still reports required peers missing from the installed tree. Explicit `excludeRedirects` delegates matching requests to the bundler and warns when the known native provider is incompatible.
 
 Default logs summarize unresolved conditions. Set `debug: true` for analysis and alias lookup details. The Vite plugin follows the host's `logLevel`.
 
@@ -247,7 +249,7 @@ console.log(resolver.explainResolution('vue', '/absolute/path/to/legacy-lib/inde
 
 explainResolution returns resolved, reason, aliases, and matchedPaths. Reasons distinguish redirection, exclusion, no match, inactive state, ambiguity, and beforeResolve hook handling. Diagnostics have stable codes and do not require parsing log messages. Strict initialization failures throw the exported ResolutionError, which exposes diagnostics.
 
-`hasConflict` indicates an unsatisfied entry peer constraint, including an undeclared host peer. `needsAlias` indicates a conflict with a declared, installed host peer that requires selecting another version. That version can be supplied by reusing an installed alias.
+`hasConflict` indicates an unsatisfied entry peer constraint. `needsAlias` indicates a conflict with a declared, installed host peer that requires selecting another version. That version can be supplied by reusing an installed alias.
 
 Pass `{ skipHook: true }` as the third argument to inspect static rules without executing user callbacks. Concurrent installDependencies() calls on one instance share preparation; invalidate() rejects while installation is pending.
 
