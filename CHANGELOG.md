@@ -8,7 +8,6 @@
 * **core:** guide offline resolver setup and diagnosis ([d95adca](https://github.com/ben-lau/deps-conflict-resolver/commit/d95adcab20d66f7210988d96a80a48f20ecc4937))
 * **core:** honor scoped npm registries for metadata ([1fec9d1](https://github.com/ben-lau/deps-conflict-resolver/commit/1fec9d19ba2d3ea59cf33c96f94400cb50cf1031))
 * **core:** measure dependency preparation phases ([152240b](https://github.com/ben-lau/deps-conflict-resolver/commit/152240b0d95fd68542bb7a8708635eb7b07e960f))
-* **core:** reuse verified persisted dependency plans ([0250ae2](https://github.com/ben-lau/deps-conflict-resolver/commit/0250ae268f8b5b0286a45502d11801bc35d6718a))
 
 
 ### Bug Fixes
@@ -23,7 +22,6 @@
 * **core:** preserve workspace peer version constraints ([831343e](https://github.com/ben-lau/deps-conflict-resolver/commit/831343e4c8896db6684ca401d3916e993677475e))
 * **core:** protect occupied alias installation slots ([be13085](https://github.com/ben-lau/deps-conflict-resolver/commit/be130854d0314f7379ae4a36d947a730be2c9a97))
 * **core:** publish dependency preparation failures atomically ([307473a](https://github.com/ben-lau/deps-conflict-resolver/commit/307473a61091f899646ae70e55a8ea526de4c82f))
-* **core:** respect offline plan lookup policy ([968db25](https://github.com/ben-lau/deps-conflict-resolver/commit/968db253a040bf35dceff8b24e2d967d1be21750))
 * **core:** revisit peer providers across entry scopes ([b19c71f](https://github.com/ben-lau/deps-conflict-resolver/commit/b19c71fc7f355bc3cb15fc4079722058eca0e131))
 * **core:** verify exact scoped registries on Yarn Classic ([78066f1](https://github.com/ben-lau/deps-conflict-resolver/commit/78066f11d1b88290af7bbfaa32074a1206e611a4))
 * **core:** verify pnpm workspace injection sources ([ec9edcf](https://github.com/ben-lau/deps-conflict-resolver/commit/ec9edcfb6ce36e8a2e24c43d41d434a384361f8a))
@@ -43,7 +41,6 @@
 
 ### Performance
 
-* **core:** capture offline plans in one analysis pass ([72f7575](https://github.com/ben-lau/deps-conflict-resolver/commit/72f7575ad9e2cc632bd2d65808de7f6ca52dea1a))
 * **core:** reuse physical lookups in analysis projection ([6b6dbbb](https://github.com/ben-lau/deps-conflict-resolver/commit/6b6dbbb68da3c615add4f3b945c87e99505f8926))
 * **vite:** filter guarded build and optimizer requests ([9513e7f](https://github.com/ben-lau/deps-conflict-resolver/commit/9513e7f178a0495f8af7d999bdd0ab8b50746456))
 * **vite:** omit unused resolution hook for empty plans ([79fd368](https://github.com/ben-lau/deps-conflict-resolver/commit/79fd3681f0d29588ec31961d19e44413203d1789))
