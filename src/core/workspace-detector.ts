@@ -47,26 +47,42 @@ function isWorkspaceSource(root: string, directory: string): boolean {
 
 type WorkspaceMatch = (path: string) => boolean;
 
-function compileWorkspacePatterns(patterns: unknown, reinclude: boolean): WorkspaceMatch {
-  const included: WorkspaceMatch[] = [];
-  let excluded: WorkspaceMatch[] = [];
-  if (Array.isArray(patterns) && patterns.every((pattern) => typeof pattern === 'string')) {
-    for (const pattern of patterns) {
-      const { prefix, negated } = picomatch.scan(pattern);
-      const location = posix
-        .normalize(pattern.slice(prefix.length).replace(/^\/+/, ''))
-        .replace(/\/$/, '');
-      if (!location || location === '.') continue;
-      const matches = picomatch(location, { nonegate: true });
-      if (negated) excluded.push(matches);
-      else {
-        included.push(matches);
-        // npm allows a later declaration to remove a preceding exclusion.
-        if (reinclude) excluded = excluded.filter((exclude) => !exclude(location));
+function compileWorkspacePatterns(patterns: unknown, npmExclusions: boolean): WorkspaceMatch {
+  if (!Array.isArray(patterns) || !patterns.every((pattern) => typeof pattern === 'string')) {
+    return () => false;
+  }
+
+  const included: { location: string; matches: WorkspaceMatch }[] = [];
+  const excluded: typeof included = [];
+  for (const pattern of patterns) {
+    const bangs = npmExclusions
+      ? (pattern.match(/^!+/)?.[0].length ?? 0)
+      : Number(pattern.startsWith('!') && !pattern.startsWith('!('));
+    const location = posix.normalize(pattern.slice(bangs).replace(/^\/+/, '')).replace(/\/$/, '');
+    if (location === '.') continue;
+    const matches = picomatch(location, { nonegate: true });
+    if (bangs % 2 === 1) {
+      excluded.push({ location, matches });
+      continue;
+    }
+    if (npmExclusions) {
+      // npm compares declarations and advances after removing a matching exclusion.
+      for (let index = 0; index < excluded.length; index++) {
+        if (excluded[index]!.matches(location)) excluded.splice(index, 1);
       }
     }
+    included.push({ location, matches });
   }
-  return (path) => included.some((match) => match(path)) && !excluded.some((match) => match(path));
+
+  // npm removes excluded declarations before globbing, then applies ignores with dot matching.
+  const active = npmExclusions
+    ? included.filter(({ location }) => !excluded.some(({ matches }) => matches(location)))
+    : included;
+  const ignored = excluded.map(({ location, matches }) =>
+    npmExclusions ? picomatch(location, { nonegate: true, dot: true }) : matches,
+  );
+  return (path) =>
+    active.some(({ matches }) => matches(path)) && !ignored.some((match) => match(path));
 }
 
 interface InjectedSource {

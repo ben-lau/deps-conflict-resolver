@@ -1809,6 +1809,68 @@ describe('resolution correctness with installed packages', () => {
     },
   );
 
+  it.each([
+    {
+      label: 'npm cancels a matching exclusion when a later declaration names one member',
+      layout: 'npm',
+      patterns: ['packages/**', '!packages/sub/*', 'packages/sub/keep'],
+      members: ['keep', 'drop'],
+    },
+    {
+      label: 'npm keeps an exact exclusion when a later glob does not match the declaration',
+      layout: 'npm',
+      patterns: ['packages/**', '!packages/sub/drop', 'packages/sub/*'],
+      members: ['keep'],
+    },
+    {
+      label: 'npm can keep an overlapping exclusion active after canceling the first',
+      layout: 'npm',
+      patterns: ['packages/**', '!packages/sub/keep', '!packages/sub/*', 'packages/sub/keep'],
+      members: [],
+    },
+    {
+      label:
+        'npm applies remaining exclusions to declarations and ignores matching dot directories',
+      layout: 'npm',
+      patterns: ['packages/**', 'packages/.hidden', '!packages/*'],
+      members: [],
+    },
+    {
+      label: 'npm treats an even number of leading exclamation marks as an inclusion',
+      layout: 'npm',
+      patterns: ['!!./packages/sub/keep', 'packages/sub/drop', '!!!packages/sub/drop'],
+      members: ['keep'],
+    },
+    {
+      label: 'pnpm keeps exclusions after a later inclusion and strips one exclamation mark',
+      layout: 'pnpm',
+      patterns: ['packages/**', '!packages/sub/drop', 'packages/sub/drop', '!!packages/sub/keep'],
+      members: ['keep'],
+    },
+  ])('$label', ({ layout, patterns, members }) => {
+    const root = project(layout === 'npm' ? { workspaces: patterns } : {});
+    if (layout === 'pnpm') {
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), JSON.stringify({ packages: patterns }));
+    }
+    mkdirSync(join(root, 'node_modules'));
+    const packages = [
+      ['keep', 'packages/sub/keep'],
+      ['drop', 'packages/sub/drop'],
+      ['hidden', 'packages/.hidden'],
+    ] as const;
+    for (const [name, location] of packages) {
+      const directory = join(root, location);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+      symlinkSync(directory, join(root, 'node_modules', name), 'junction');
+    }
+
+    const workspace = createWorkspaceDetector(root);
+    expect(packages.map(([name]) => workspace.resolveVersionSpec(name, 'workspace:*'))).toEqual(
+      packages.map(([name]) => (members.includes(name) ? '1.0.0' : null)),
+    );
+  });
+
   it('preserves a workspace member installed through its declared symbolic directory', async () => {
     const root = project({ dependencies: { legacy: '1.0.0', provider: 'workspace:*' } });
     writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
