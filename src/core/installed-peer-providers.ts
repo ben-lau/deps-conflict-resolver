@@ -74,7 +74,7 @@ export function createPeerProviderVerifier(
         return paths.some(
           (path) =>
             path === importerPath ||
-            (path.startsWith(prefix) && !path.slice(prefix.length).includes('node_modules/')),
+            (path.startsWith(prefix) && !/(^|\/)node_modules\//.test(path.slice(prefix.length))),
         );
       });
       if (relevant.length === 0) return undefined;

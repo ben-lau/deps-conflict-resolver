@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -304,40 +304,52 @@ it('registers linked manifests outside the Vite root as configuration dependenci
 });
 
 describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
-  it.each(['missing', 'compatible', 'wrong version', 'wrong name'])(
-    'validates the provider that the bundler resolves for a linked peer: %s',
-    async (variant) => {
-      const app = fixture(false, '');
-      const linked = join(app, '../packages/legacy');
-      json(linked, {
-        name: 'legacy',
-        version: '1.0.0',
-        type: 'module',
-        main: './index.js',
-        peerDependencies: { vue: '^3' },
-      });
-      rmSync(join(linked, 'node_modules/vue'));
-      if (variant === 'missing') {
-        await expect(bundle(app, tool)).rejects.toThrow(/vue/);
-        return;
-      }
+  it.each([
+    ['missing', 'index.js'],
+    ['compatible', 'index.js'],
+    ['wrong version', 'index.js'],
+    ['wrong name', 'index.js'],
+    ['wrong name', 'generated_node_modules/index.js'],
+    ['unused', 'index.js'],
+  ])('validates linked peer requests: %s from %s', async (variant, entry) => {
+    const app = fixture(false, '');
+    const linked = join(app, '../packages/legacy');
+    json(linked, {
+      name: 'legacy',
+      version: '1.0.0',
+      type: 'module',
+      main: './' + entry,
+      peerDependencies: { vue: '^3' },
+    });
+    rmSync(join(linked, 'node_modules/vue'));
+    const importer = join(linked, entry);
+    mkdirSync(dirname(importer), { recursive: true });
+    if (variant === 'unused') {
+      writeFileSync(importer, 'export const version = "peer not imported";');
+      expect(await bundle(app, tool)).toBe('peer not imported');
+      return;
+    }
+    writeFileSync(importer, 'export { version } from "vue";');
+    if (variant === 'missing') {
+      await expect(bundle(app, tool)).rejects.toThrow(/vue/);
+      return;
+    }
 
-      const provider = join(app, '../custom-provider');
-      const name = variant === 'wrong name' ? 'vue-fork' : 'vue';
-      const version = variant === 'wrong version' ? '2.7.16' : '3.1.0';
-      json(provider, { name, version, type: 'module' });
-      const target = join(provider, 'entry.js');
-      writeFileSync(target, `export const version = '${version}';`);
-      const building = bundle(app, tool, {}, { vue: target });
-      if (variant === 'compatible') {
-        expect(await building).toBe('3.1.0');
-      } else {
-        await expect(building).rejects.toThrow(
-          new RegExp(`PEER_PROVIDER_MISMATCH.*legacy requires vue@\\^3.*${name}@${version}`, 's'),
-        );
-      }
-    },
-  );
+    const provider = join(app, '../custom-provider');
+    const name = variant === 'wrong name' ? 'vue-fork' : 'vue';
+    const version = variant === 'wrong version' ? '2.7.16' : '3.1.0';
+    json(provider, { name, version, type: 'module' });
+    const target = join(provider, 'entry.js');
+    writeFileSync(target, `export const version = '${version}';`);
+    const building = bundle(app, tool, {}, { vue: target });
+    if (variant === 'compatible') {
+      expect(await building).toBe('3.1.0');
+    } else {
+      await expect(building).rejects.toThrow(
+        new RegExp(`PEER_PROVIDER_MISMATCH.*legacy requires vue@\\^3.*${name}@${version}`, 's'),
+      );
+    }
+  });
 
   it('resolves aliases with the same module of options imported by the CLI', async () => {
     const app = fixture(false, '');
