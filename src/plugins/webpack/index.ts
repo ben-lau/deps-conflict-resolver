@@ -67,7 +67,7 @@ function moduleRequests(module: NormalModule): string[] {
 }
 
 /**
- * Webpack 插件主类
+ * 单个 Webpack 编译器的解析和 watch 状态
  *
  * 使用 compiler.hooks.normalModuleFactory 实现模块请求拦截
  * 相比 resolve 插件，这种方式更加直接和高效：
@@ -76,8 +76,7 @@ function moduleRequests(module: NormalModule): string[] {
  * 3. 更好的 TypeScript 类型支持
  * 4. 代码更简洁，易于维护
  */
-export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance {
-  private config: PluginConfig;
+class CompilerResolution {
   private readonly logger: Logger;
   private resolver: DepsConflictResolver | null = null;
   private analysisResult: AnalysisResult | null = null;
@@ -88,9 +87,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
   private targets: ReadonlySet<string> = new Set();
   private redirectOptions = new WeakMap<ResolveOptions, Map<string, ResolveOptions>>();
 
-  constructor(config: PluginConfig) {
-    assertSupportedOptions(config);
-    this.config = config;
+  constructor(private readonly config: PluginConfig & { projectRoot: string }) {
     this.logger = createLogger('webpack-plugin', config.debug === true);
   }
 
@@ -291,10 +288,6 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
   }
 
   apply(compiler: Compiler): void {
-    this.config = {
-      ...this.config,
-      projectRoot: this.config.projectRoot ?? compiler.context,
-    };
     this.logger.debug('Applying DepsConflictResolverWebpackPlugin...');
 
     let runPrepared = false;
@@ -347,7 +340,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       for (const file of watched?.existing ?? this.analysisResult?.watchFiles ?? [])
         compilation.fileDependencies.add(file);
       for (const file of watched?.missing ?? []) compilation.missingDependencies?.add(file);
-      const manifest = join(this.config.projectRoot!, 'package.json');
+      const manifest = join(this.config.projectRoot, 'package.json');
       if (!watched?.missing.has(manifest)) compilation.fileDependencies.add(manifest);
       compilation.hooks.succeedModule.tap(PLUGIN_NAME, (module) => {
         if ('resource' in module && module.buildInfo) {
@@ -474,24 +467,14 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
     });
   }
 
-  /**
-   * 获取解析器实例
-   */
   getResolver(): DepsConflictResolver | null {
     return this.resolver;
   }
 
-  /**
-   * 获取分析结果
-   */
   getAnalysisResult(): AnalysisResult | null {
     return structuredClone(this.analysisResult);
   }
 
-  /**
-   * 获取别名配置
-   * 返回 webpack 格式的别名映射
-   */
   getAliasConfig(): Record<string, string | false | string[]> {
     if (!this.resolver || !this.initialized) {
       return {};
@@ -511,11 +494,58 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
     }
   }
 
+  isInitialized(): boolean {
+    return this.initialized;
+  }
+}
+
+export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance {
+  private readonly compilers = new WeakSet<Compiler>();
+  // Existing getters follow the first compiler this instance was applied to.
+  private firstResolution?: CompilerResolution;
+
+  constructor(private readonly config: PluginConfig) {
+    assertSupportedOptions(config);
+  }
+
+  apply(compiler: Compiler): void {
+    if (this.compilers.has(compiler)) return;
+    const resolution = new CompilerResolution({
+      ...this.config,
+      projectRoot: this.config.projectRoot ?? compiler.context,
+    });
+    this.compilers.add(compiler);
+    this.firstResolution ??= resolution;
+    resolution.apply(compiler);
+  }
+
+  /**
+   * 获取解析器实例
+   */
+  getResolver(): DepsConflictResolver | null {
+    return this.firstResolution?.getResolver() ?? null;
+  }
+
+  /**
+   * 获取分析结果
+   */
+  getAnalysisResult(): AnalysisResult | null {
+    return this.firstResolution?.getAnalysisResult() ?? null;
+  }
+
+  /**
+   * 获取别名配置
+   * 返回 webpack 格式的别名映射
+   */
+  getAliasConfig(): Record<string, string | false | string[]> {
+    return this.firstResolution?.getAliasConfig() ?? {};
+  }
+
   /**
    * 检查是否已初始化
    */
   isInitialized(): boolean {
-    return this.initialized;
+    return this.firstResolution?.isInitialized() ?? false;
   }
 }
 
