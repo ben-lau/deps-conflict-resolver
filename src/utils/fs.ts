@@ -12,8 +12,7 @@ import {
   observedLookupManifest,
   observedReadText,
   observedRealpath,
-  withoutDependencyInputs,
-  type DependencyInputs,
+  DependencyInputs,
   type PackageLookups,
 } from './dependency-inputs';
 
@@ -81,12 +80,6 @@ export function withFileSystemCache<T>(
 export function withoutPackageLookups<T>(task: () => T): T {
   const scope = cacheScope.getStore();
   return scope?.packageLookups ? withFileSystemCache(scope.cache, task) : task();
-}
-
-/** Keep speculative lookups out of the observed inputs and their cache. */
-export function probePackageLookups<T>(task: () => T): T {
-  const cache = createFileSystemCache(getCaches().metrics);
-  return withoutDependencyInputs(() => withFileSystemCache(cache, task));
 }
 
 function getCaches(cache?: FileSystemCache): FileSystemCache {
@@ -272,6 +265,67 @@ export function findPackagePath(
     lookups.paths.set(visible, resolved);
   packagePathCache.set(cacheKey, resolved);
   return resolved;
+}
+
+/** Find host requests into a physical scope and observe changes in membership. */
+export function findPackagePathsInScope(
+  requests: readonly string[],
+  baseDir: string,
+  scope: ReadonlySet<string>,
+): Map<string, string> {
+  const paths = new Map<string, string>();
+  if (scope.size === 0 || requests.length === 0) return paths;
+
+  const inScope = (request: string): string | undefined => {
+    const path = findPackagePath(request, baseDir);
+    return path && scope.has(path) ? path : undefined;
+  };
+  const collect = () => {
+    for (const request of requests) {
+      const path = inScope(request);
+      if (path) paths.set(request, path);
+    }
+  };
+  const inputs = currentDependencyInputs();
+  const lookups = cacheScope.getStore()?.packageLookups;
+  if (!inputs && !lookups) {
+    collect();
+    return paths;
+  }
+
+  // Use a separate input cache for speculative lookups. Positive matches
+  // still get the normal path and lookup-order checks from the caller.
+  let observed = new DependencyInputs();
+  withoutPackageLookups(() => observed.record(collect));
+  recordingCaches.delete(observed);
+  const outside: string[] = [];
+  for (const request of requests) {
+    if (paths.has(request)) {
+      const confirmed = inScope(request);
+      if (confirmed) {
+        paths.set(request, confirmed);
+        continue;
+      }
+      paths.delete(request);
+      observed.invalidate();
+    }
+    outside.push(request);
+  }
+  if (outside.length) {
+    const check = (): string | undefined => {
+      // Replay Node's lookup order only when the observations have changed.
+      if (observed.matches()) return undefined;
+      const latest = new DependencyInputs();
+      const entered = withoutPackageLookups(() => latest.record(() => outside.find(inScope)));
+      recordingCaches.delete(latest);
+      if (entered) return join(baseDir, 'node_modules', entered);
+      observed = latest;
+      return undefined;
+    };
+    inputs?.add(check, baseDir, undefined);
+    if (lookups) (lookups.scopeChecks ??= []).push(check);
+  }
+  return paths;
 }
 
 function findSelfPackagePath(

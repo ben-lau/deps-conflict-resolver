@@ -9,6 +9,8 @@ type Probe = (path: string) => Value;
 export interface PackageLookups {
   paths: Map<string, string>;
   missing: Map<string, 'directory' | 'manifest'>;
+  /** Recheck declared requests that could join a prepared scope. */
+  scopeChecks?: Array<() => string | undefined>;
 }
 
 export interface PackageLookupChange {
@@ -92,6 +94,10 @@ export function changedPackageLookup(lookups?: PackageLookups): PackageLookupCha
       // An unreadable lookup no longer verifies its prepared absence.
     }
     return { path, kind: 'lookup' };
+  }
+  for (const check of lookups.scopeChecks ?? []) {
+    const path = check();
+    if (path !== undefined) return { path, kind: 'lookup' };
   }
   return undefined;
 }

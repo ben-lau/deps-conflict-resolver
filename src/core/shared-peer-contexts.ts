@@ -8,7 +8,12 @@ import {
   type InstalledPackageNode,
 } from './dependency-graph';
 import { createDirectoryScopeMatcher } from './scope-paths';
-import { canonicalPath, findPackagePath, readPackageJsonCached } from '../utils/fs';
+import {
+  canonicalPath,
+  findPackagePath,
+  findPackagePathsInScope,
+  readPackageJsonCached,
+} from '../utils/fs';
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
 import { isValidRange, satisfies } from '../utils/semver';
 import { resolveDependencyRequirement, type VersionSpecResolver } from '../utils/version-spec';
@@ -164,12 +169,15 @@ function findHostConsumers(
   root: string,
 ): Array<{ node: InstalledPackageNode; request: string }> {
   const dependencies = { ...host?.dependencies, ...host?.optionalDependencies };
-  const roots = new Set(graph.roots);
+  const descendants = new Set(graph.nodes.keys());
+  for (const entry of graph.roots) descendants.delete(entry);
   const consumers: Array<{ node: InstalledPackageNode; request: string }> = [];
-  for (const request of Object.keys(dependencies)) {
-    const installed = findPackagePath(request, root);
-    const node = installed ? graph.nodes.get(canonicalPath(installed)) : undefined;
-    if (node && !roots.has(node.id)) consumers.push({ node, request });
+  for (const [request, path] of findPackagePathsInScope(
+    Object.keys(dependencies),
+    root,
+    descendants,
+  )) {
+    consumers.push({ node: graph.nodes.get(path)!, request });
   }
   return consumers;
 }

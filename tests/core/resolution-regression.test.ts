@@ -18,6 +18,7 @@ import { createDependencyAnalyzer } from '../../src/core/dependency-analyzer';
 import { createWorkspaceDetector } from '../../src/core/workspace-detector';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import { ResolutionError } from '../../src/core/resolution-error';
+import { DepsConflictResolver, getResolverBuild } from '../../src/core/resolver';
 import { mockRegistry } from '../support/registry';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 import { clearPackageJsonCache, getCachedRealPath } from '../../src/utils/fs';
@@ -1624,6 +1625,65 @@ describe('resolution correctness with installed packages', () => {
       );
     },
   );
+
+  it('reuses watch analysis until a host request changes its physical scope membership', async () => {
+    const root = project({
+      dependencies: {
+        legacy: '1.0.0',
+        vue: '3.5.0',
+        vue2: 'npm:vue@2.7.16',
+        bridge: 'npm:shared@1.0.0',
+      },
+    });
+    pkg(root, 'legacy', {
+      dependencies: { shared: '1.0.0', 'other-shared': '1.0.0' },
+      peerDependencies: { vue: '^2' },
+    });
+    pkg(root, 'vue', { version: '3.5.0' });
+    pkg(root, 'vue2', { name: 'vue', version: '2.7.16' });
+    const peers = { name: 'shared', peerDependencies: { vue: '^2 || ^3' } };
+    const shared = pkg(root, 'shared', peers);
+    const otherShared = pkg(root, 'other-shared', peers);
+    const unrelated = pkg(root, 'outside-scope', peers);
+    const otherUnrelated = pkg(root, 'also-outside-scope', peers);
+    const slot = join(root, 'node_modules/bridge');
+    const pointTo = (path?: string) => {
+      rmSync(slot, { recursive: true, force: true });
+      if (path) symlinkSync(path, slot, 'junction');
+    };
+    pointTo(unrelated);
+
+    const resolver = new DepsConflictResolver({
+      ...baseOptions(root),
+      offline: true,
+      strict: true,
+    });
+    const build = getResolverBuild(resolver);
+    build.trackPackageLookups();
+    build.omitNameProjection();
+    await build.refreshForWatch({});
+
+    const change = { modifiedFiles: new Set([join(root, 'entry.js')]) };
+    const sharedDiagnostics = () =>
+      resolver
+        .getDiagnostics()
+        .filter(
+          ({ code, requestedBy }) =>
+            code === 'SHARED_PEER_CONTEXT' && requestedBy?.includes('host>bridge'),
+        );
+    for (const target of [otherUnrelated, undefined]) {
+      pointTo(target);
+      await expect(build.refreshForWatch(change)).resolves.toBe(true);
+      expect(sharedDiagnostics()).toEqual([]);
+    }
+    for (const target of [shared, otherShared, unrelated]) {
+      pointTo(target);
+      await expect(build.refreshForWatch(change)).resolves.toBe(false);
+      expect(sharedDiagnostics().flatMap(({ importerPaths }) => importerPaths ?? [])).toEqual(
+        target === unrelated ? [] : [target],
+      );
+    }
+  });
 
   it('reports an incompatible peer of a direct child whose configured entry omits it', async () => {
     const root = project({ dependencies: { legacy: '1.0.0', vue: '3.5.0' } });
