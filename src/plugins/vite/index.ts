@@ -361,6 +361,12 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       const build = getResolverBuild(active);
       build.omitNameProjection();
       build.deferPeerProviderChecks();
+      if (
+        ssr === 'auto' &&
+        !config.isWorker &&
+        (config.command === 'serve' || config.build?.ssr || config.environments?.ssr)
+      )
+        build.includeSsrHostRequests();
       const watchBuild =
         config.command === 'build' &&
         (Boolean(config.build?.watch) ||

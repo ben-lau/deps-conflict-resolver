@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { InstallReport, ResolvedOptions, ResolverDiagnostic } from '../types';
+import type {
+  AliasPathMapping,
+  InstallReport,
+  ResolvedOptions,
+  ResolverDiagnostic,
+} from '../types';
 import { getCachedRealPath, readPackageJsonCached, type FileSystemCache } from '../utils/fs';
 import { observedRealpath, type PackageLookups } from '../utils/dependency-inputs';
 import { createAliasManager, type AliasManager } from './alias-manager';
@@ -33,6 +38,7 @@ export interface PublishedGeneration {
   readonly revision: number;
   readonly signature: string;
   readonly providers: ReadonlyMap<string, string>;
+  readonly aliasPaths: readonly Readonly<AliasPathMapping>[];
   readonly aliasVerifier?: ReturnType<typeof createAliasProviderVerifier>;
   readonly peerVerifier?: ReturnType<typeof createPeerProviderVerifier>;
   readonly error: ResolutionError | null;
@@ -126,7 +132,8 @@ export function inspectGeneration(
   draft: Readonly<ResolutionDraft>,
   options: Pick<ResolvedOptions, 'includeRedirects' | 'excludeRedirects'>,
 ) {
-  const providers = describeProviders(draft.matcher);
+  const aliasPaths = draft.matcher?.getAliasPathMappings() ?? [];
+  const providers = describeProviders(aliasPaths);
   const mappings = draft.activeMappings
     .map((mapping) => [
       mapping.originalName,
@@ -144,11 +151,11 @@ export function inspectGeneration(
   const signature = createHash('sha256')
     .update(JSON.stringify([mappings, providers, draft.peerProviderChecks]))
     .digest('hex');
-  return { providers, signature };
+  return { providers, signature, aliasPaths };
 }
 
-function describeProviders(matcher: AliasManager | null) {
-  return (matcher?.getAliasPathMappings() ?? [])
+function describeProviders(aliasPaths: readonly AliasPathMapping[]) {
+  return aliasPaths
     .map((mapping) => {
       const cachedPath = getCachedRealPath(mapping.path);
       let path = cachedPath ?? mapping.path;
@@ -168,7 +175,7 @@ export type GenerationEvidence = ReturnType<typeof inspectGeneration>;
 
 export function publishGeneration(
   draft: Readonly<ResolutionDraft>,
-  { providers, signature }: GenerationEvidence,
+  { providers, signature, aliasPaths }: GenerationEvidence,
   revision: number,
   strict: boolean,
   fileSystemCache: FileSystemCache,
@@ -191,6 +198,7 @@ export function publishGeneration(
     revision,
     signature,
     providers: versions,
+    aliasPaths,
     aliasVerifier:
       strict && matcher && providers.length
         ? createAliasProviderVerifier(

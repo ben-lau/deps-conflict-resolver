@@ -24,8 +24,12 @@ export function compare(v1: string, v2: string): -1 | 0 | 1 {
 }
 
 export function matchesExactVersion(installedVersion: string, expectedVersion: string): boolean {
-  const installed = semver.clean(installedVersion);
-  return installed !== null && installed === semver.clean(expectedVersion);
+  try {
+    const installed = semver.clean(installedVersion);
+    return installed !== null && installed === semver.clean(expectedVersion);
+  } catch {
+    return false;
+  }
 }
 
 /**

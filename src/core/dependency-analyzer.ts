@@ -64,6 +64,7 @@ export class DependencyAnalyzer {
   async analyze(options?: {
     clearCache?: boolean;
     includeNameProjection?: boolean;
+    includeSsrHostRequests?: boolean;
     metrics?: PreparationMetrics;
     warnedPeerOverrideSelectors?: Set<string>;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
@@ -131,6 +132,7 @@ export class DependencyAnalyzer {
           registry: this.registryClient,
           workspace,
           watchFiles,
+          ssrHostManifest: options?.includeSsrHostRequests ? this.mainPackageJson : undefined,
         },
       );
       diagnostics.push(...planningDiagnostics);

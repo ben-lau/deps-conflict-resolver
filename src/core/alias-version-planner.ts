@@ -123,12 +123,21 @@ interface AliasPlanningContext {
   registry: RegistryClient;
   workspace: WorkspaceDetector;
   watchFiles: Set<string>;
+  ssrHostManifest?: PackageJson;
 }
 
 /** Select aliases and link their peers for one installed graph. */
 export async function planAliasVersions(
   conflicts: readonly PhysicalPeerConflict[],
-  { graph, inventory, options, registry, workspace, watchFiles }: AliasPlanningContext,
+  {
+    graph,
+    inventory,
+    options,
+    registry,
+    workspace,
+    watchFiles,
+    ssrHostManifest,
+  }: AliasPlanningContext,
 ): Promise<{ plans: PlannedAlias[]; diagnostics: ResolverDiagnostic[] }> {
   const planner = new AliasVersionPlanner(
     graph,
@@ -137,6 +146,7 @@ export async function planAliasVersions(
     registry,
     workspace,
     watchFiles,
+    ssrHostManifest,
   );
   const plans = await planner.plan(conflicts);
   return { plans, diagnostics: planner.diagnostics };
@@ -153,6 +163,7 @@ class AliasVersionPlanner {
     private readonly registry: RegistryClient,
     private readonly workspace: WorkspaceDetector,
     private readonly watchFiles: Set<string>,
+    private readonly ssrHostManifest?: PackageJson,
   ) {}
 
   async plan(conflicts: readonly PhysicalPeerConflict[]): Promise<PlannedAlias[]> {
@@ -226,7 +237,15 @@ class AliasVersionPlanner {
       );
       if (replacement) ({ plans: resolved, links } = replacement);
     }
-    recordScopeRequestNames(this.graph, resolved, allConflictPackageNames);
+    recordScopeRequestNames(
+      this.graph,
+      resolved,
+      allConflictPackageNames,
+      this.ssrHostManifest && {
+        projectRoot: this.options.projectRoot,
+        manifest: this.ssrHostManifest,
+      },
+    );
     links.publish();
     this.diagnostics.push(...links.diagnostics);
     return resolved;

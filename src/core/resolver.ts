@@ -107,6 +107,7 @@ interface ResolverBuild {
   assertWatchCanWait(): void;
   trackPackageLookups(): void;
   omitNameProjection(): void;
+  includeSsrHostRequests(): void;
   refreshForWatch(changes: WatchChanges): Promise<boolean>;
   closeWatch(): void;
   snapshot(): {
@@ -190,6 +191,7 @@ export class DepsConflictResolver {
   private recoveryWatchFiles?: WatchedFiles;
   private tracksPackageLookups = false;
   private includesNameProjection = true;
+  private includesSsrHostRequests = false;
   private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
   private observedPeerOverrideWarnings?: Set<string>;
@@ -223,6 +225,9 @@ export class DepsConflictResolver {
     },
     omitNameProjection: () => {
       this.includesNameProjection = false;
+    },
+    includeSsrHostRequests: () => {
+      this.includesSsrHostRequests = true;
     },
     refreshForWatch: (changes) => this.refreshForWatch(changes),
     closeWatch: () => this.closeWatch(),
@@ -749,6 +754,7 @@ export class DepsConflictResolver {
         analyzer.analyze({
           clearCache,
           includeNameProjection,
+          includeSsrHostRequests: this.includesSsrHostRequests,
           metrics: this.metrics,
           warnedPeerOverrideSelectors: peerOverrideWarningScope.getStore(),
           deferRequiredPeerCheck: this.defersPeerProviderChecks
@@ -1066,15 +1072,14 @@ export class DepsConflictResolver {
 
   /**
    * 获取别名路径映射
-   * 返回别名名称到实际路径的映射，供构建工具插件转换为各自的格式
+   * 返回当前准备快照记录的别名安装目录，供调用方转换为构建工具的配置格式。
    */
   getAliasPathMappings(): AliasPathMapping[] {
-    const matcher = this.published?.rules.matcher;
-    if (!this.initialized || !this.snapshotCurrent() || !matcher) {
+    if (!this.initialized || !this.snapshotCurrent()) {
       return [];
     }
 
-    return matcher.getAliasPathMappings();
+    return this.published?.aliasPaths.map((mapping) => ({ ...mapping })) ?? [];
   }
 
   /** Stable identity of the active rules and their installed providers. */
