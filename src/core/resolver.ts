@@ -123,6 +123,8 @@ interface ResolverBuild {
     analysis: AnalysisResult | null;
     providers: ReadonlyMap<string, string>;
     packageLookups?: PackageLookups;
+    /** Physical lookup paths confirmed during analysis, before adding watch-only paths. */
+    observedPackagePaths?: ReadonlyMap<string, string>;
     watchFiles: WatchedFiles | undefined;
   };
 }
@@ -238,6 +240,7 @@ export class DepsConflictResolver {
           ...packageLookups,
           paths: watchFiles?.installedPaths ?? packageLookups.paths,
         },
+        observedPackagePaths: packageLookups?.paths,
         watchFiles,
       };
     },
