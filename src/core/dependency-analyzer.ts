@@ -74,6 +74,14 @@ const logger = createLogger('dependency-analyzer');
 const MAX_PEER_PLAN_ATTEMPTS = 64;
 const MAX_PEER_REGISTRY_LOOKUPS = 8;
 
+// Keep the physical graph's request names with the analysis mapping without
+// changing the public name projection or using names to match importers.
+const additionalAliasRequests = new WeakMap<AliasMapping, readonly string[]>();
+
+export function getAdditionalAliasRequests(mapping: AliasMapping): readonly string[] {
+  return additionalAliasRequests.get(mapping) ?? [];
+}
+
 function peerPlanKey(plans: PlannedAlias[]): string {
   return JSON.stringify(plans.map(({ mapping }) => [mapping.aliasName, mapping.resolvedVersion]));
 }
@@ -921,7 +929,20 @@ export class DependencyAnalyzer {
       );
       if (replacement) ({ plans: resolved, links } = replacement);
     }
+    const graph = this.dependencyGraph!;
+    const conflictsByName = new Set(allConflictPackageNames);
     for (const { mapping, inheritedMismatches } of resolved) {
+      const importers = new Set(mapping.importerPaths);
+      const names = new Set<string>();
+      // A shared child can be reached under multiple names. Its incoming
+      // requests count only when both endpoints participate in this scope.
+      for (const path of importers) {
+        for (const [name, child] of graph.nodes.get(path)?.resolvedChildren ?? []) {
+          if (importers.has(child) && !conflictsByName.has(name)) names.add(name);
+        }
+      }
+      for (const name of mapping.allDependents) names.delete(name);
+      if (names.size) additionalAliasRequests.set(mapping, [...names]);
       if (inheritedMismatches?.length) {
         this.inheritedMismatchesByAlias.set(mapping.aliasName, inheritedMismatches);
       }

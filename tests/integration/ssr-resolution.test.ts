@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  rmSync,
+  renameSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build, createServer, resolveConfig } from 'vite';
+import { build, createServer, resolveConfig, type UserConfig } from 'vite';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 
 const roots: string[] = [];
@@ -61,6 +69,55 @@ function fixture(commonjs = false) {
 afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
 });
+
+function sharedRuntimeFixture() {
+  const { root, entry } = fixture();
+  const legacy = join(root, 'node_modules/legacy');
+  const core = join(root, 'node_modules/legacy-core');
+  const secondSlot = join(root, 'node_modules/@sample/core');
+  mkdirSync(core);
+  mkdirSync(join(root, 'node_modules/@sample'));
+  symlinkSync(core, secondSlot, 'junction');
+  writeFileSync(
+    join(core, 'package.json'),
+    JSON.stringify({
+      name: 'legacy-core',
+      version: '1.0.0',
+      type: 'module',
+      exports: './index.js',
+    }),
+  );
+  writeFileSync(join(core, 'index.js'), 'export { version, token } from "vue";');
+  const manifestPath = join(legacy, 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  function declareSecondRequest(enabled: boolean) {
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        ...manifest,
+        dependencies: {
+          'legacy-core': '1.0.0',
+          ...(enabled ? { '@sample/core': 'npm:legacy-core@1.0.0' } : {}),
+        },
+      }),
+    );
+  }
+  declareSecondRequest(true);
+  writeFileSync(
+    join(legacy, 'index.js'),
+    [
+      'import * as primary from "legacy-core";',
+      'import * as secondary from "@sample/core";',
+      'export const versions = [primary.version, secondary.version];',
+      'export const sharedRuntime = primary.token === secondary.token;',
+    ].join('\n'),
+  );
+  writeFileSync(
+    entry,
+    'export { version as hostVersion } from "vue"; export { versions, sharedRuntime } from "legacy";',
+  );
+  return { root, entry, declareSecondRequest };
+}
 
 function nativeDependency(root: string, imported = false, subpath = false): void {
   const legacy = join(root, 'node_modules/legacy');
@@ -531,6 +588,179 @@ describe('SSR alias resolution', () => {
     };
     expect(result.runtimeVersion).toBe('2.7.16');
   });
+
+  it('bundles both request names for one affected SSR dependency', async () => {
+    const { root, entry } = sharedRuntimeFixture();
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+        }),
+      ],
+      build: { ssr: entry },
+    });
+    const result = await import(pathToFileURL(join(root, 'dist/entry.js')).href);
+    expect(result.hostVersion).toBe('3.0.0');
+    expect(result.versions).toEqual(['2.7.16', '2.7.16']);
+    expect(result.sharedRuntime).toBe(true);
+  });
+
+  it.for<{ label: string; config: UserConfig; versions: string[] }>([
+    {
+      label: 'environment externals override noExternal=true',
+      config: {
+        ssr: { noExternal: true },
+        environments: { ssr: { resolve: { external: ['@sample/core'] } } },
+      },
+      versions: ['2.7.16', '3.0.0'],
+    },
+    {
+      label: 'top-level and environment optimizer excludes suppress automatic noExternal',
+      config: {
+        ssr: { optimizeDeps: { exclude: ['legacy-core'] } },
+        environments: { ssr: { optimizeDeps: { exclude: ['@sample/core'] } } },
+      },
+      versions: ['3.0.0', '3.0.0'],
+    },
+    {
+      label: 'external=true preserves top-level patterns and environment noExternal entries',
+      config: {
+        ssr: { external: true, noExternal: /^legacy(?:-core)?$/ },
+        environments: { ssr: { resolve: { noExternal: ['@sample/core', 'vue2'] } } },
+      },
+      versions: ['2.7.16', '2.7.16'],
+    },
+    {
+      label: 'explicit noExternal survives an optimizer exclusion',
+      config: {
+        ssr: { noExternal: ['@sample/core'] },
+        environments: { ssr: { optimizeDeps: { exclude: ['@sample/core'] } } },
+      },
+      versions: ['2.7.16', '2.7.16'],
+    },
+  ])('honors SSR build policy when $label', async ({ config, versions }) => {
+    const { root, entry } = sharedRuntimeFixture();
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      ...config,
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+        }),
+      ],
+      build: { ssr: entry },
+    });
+    const result = await import(pathToFileURL(join(root, 'dist/entry.js')).href);
+    expect(result.versions).toEqual(versions);
+  });
+
+  it('applies explicit redirect rules to SSR request names', async () => {
+    const { root, entry } = sharedRuntimeFixture();
+    const manual = join(root, 'node_modules/manual-entry');
+    mkdirSync(manual);
+    writeFileSync(
+      join(manual, 'package.json'),
+      JSON.stringify({
+        name: 'manual-entry',
+        version: '1.0.0',
+        type: 'module',
+        exports: './index.js',
+      }),
+    );
+    writeFileSync(join(manual, 'index.js'), 'export { version } from "vue";');
+    writeFileSync(
+      entry,
+      readFileSync(entry, 'utf8') + '\nexport { version as includedVersion } from "manual-entry";',
+    );
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+          includeRedirects: { vue: ['manual-entry', '@sample/core'] },
+          excludeRedirects: { vue: ['@sample/core'] },
+        }),
+      ],
+      build: { ssr: entry },
+    });
+    const result = await import(pathToFileURL(join(root, 'dist/entry.js')).href);
+    expect(result.versions).toEqual(['2.7.16', '3.0.0']);
+    expect(result.includedVersion).toBe('2.7.16');
+    expect(result.hostVersion).toBe('3.0.0');
+  });
+
+  it('preserves the last SSR watch artifact when a request becomes internal', async () => {
+    const { root, entry, declareSecondRequest } = sharedRuntimeFixture();
+    declareSecondRequest(false);
+    const output = join(root, 'dist/entry.js');
+    const watcher = await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+        }),
+      ],
+      build: {
+        ssr: entry,
+        watch: { chokidar: { usePolling: true, interval: 30 }, buildDelay: 20 },
+      },
+    });
+    if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
+    let lastOutput: string | undefined;
+    let edit: ReturnType<typeof setTimeout> | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const failure = await new Promise<unknown>((resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('SSR watch did not report a policy change')),
+          3500,
+        );
+        watcher.on('event', (event) => {
+          if (event.code === 'ERROR') {
+            if (lastOutput === undefined) reject(event.error);
+            else resolve(event.error);
+          }
+          if (event.code !== 'END') return;
+          if (lastOutput !== undefined) {
+            reject(new Error('SSR watch published a bundle after the policy changed'));
+            return;
+          }
+          lastOutput = readFileSync(output, 'utf8');
+          edit = setTimeout(() => declareSecondRequest(true), 100);
+        });
+      });
+      expect(failure).toHaveProperty(
+        'message',
+        expect.stringContaining('Restart the Vite watch build to use the new policy'),
+      );
+      expect(readFileSync(output, 'utf8')).toBe(lastOutput);
+    } finally {
+      clearTimeout(timeout);
+      clearTimeout(edit);
+      await watcher.close();
+    }
+  }, 6000);
 
   it('preserves an existing noExternal=true configuration', async () => {
     const { root } = fixture();
