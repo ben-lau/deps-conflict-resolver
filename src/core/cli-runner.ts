@@ -162,7 +162,13 @@ export async function runCli(
             ...(options.excludeRedirects && { excludeRedirects: options.excludeRedirects }),
           }
         : undefined;
-    const writtenConfig = suggestedConfig ? outputConfig : undefined;
+    const configWriteBlocked =
+      outputConfig !== undefined &&
+      diagnostics.some(
+        ({ code, packageName }) =>
+          code === 'DEPENDENCY_NOT_FOUND' && suggestedDependencies.includes(packageName),
+      );
+    const writtenConfig = suggestedConfig && !configWriteBlocked ? outputConfig : undefined;
     if (writtenConfig) {
       await writeFile(writtenConfig, JSON.stringify(suggestedConfig, null, 2) + '\n', {
         flag: 'wx',
@@ -229,7 +235,7 @@ export async function runCli(
       for (const { packageName, code, message } of report.actions) {
         output.stdout(`  ${packageName} [${code}] ${message}\n`);
       }
-      if (suggestedConfig) {
+      if (suggestedConfig && !configWriteBlocked) {
         if (writtenConfig) output.stdout('Wrote resolver options to ' + writtenConfig + '\n');
         else
           output.stdout(
@@ -240,11 +246,12 @@ export async function runCli(
             'Resolve any reported errors and verify a build with this config, using offline: true and strict: true.\n',
         );
       } else if (command === 'init') {
-        output.stdout('No entry packages were suggested.\n');
+        if (!suggestedConfig) output.stdout('No entry packages were suggested.\n');
         if (outputConfig) output.stdout('No config file was written.\n');
       }
       if (report.timings) output.stdout(JSON.stringify(report.timings, null, 2) + '\n');
     }
+    if (configWriteBlocked) return 1;
     return (strictMode || command === 'prepare') &&
       diagnostics.some((diagnostic) => diagnostic.severity === 'error')
       ? 1
