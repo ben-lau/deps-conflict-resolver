@@ -108,7 +108,7 @@ describe('doctor and prepare commands', () => {
     );
   });
 
-  it('prints identical repair suggestions once while keeping each consumer diagnostic', async () => {
+  it('reports identical repair suggestions once while keeping each consumer diagnostic', async () => {
     writeAlias();
     const fixtures = {
       legacy: {
@@ -136,10 +136,7 @@ describe('doctor and prepare commands', () => {
       { code, packageName: 'runtime', requestedBy: ['legacy>first'] },
       { code, packageName: 'runtime', requestedBy: ['legacy>second'] },
     ]);
-    expect(report.actions).toMatchObject([
-      { code, packageName: 'runtime' },
-      { code, packageName: 'runtime' },
-    ]);
+    expect(report.actions).toMatchObject([{ code, packageName: 'runtime' }]);
 
     stdout = '';
     expect(await runCli(args, output)).toBe(0);
@@ -294,14 +291,16 @@ describe('doctor and prepare commands', () => {
     stdout = '';
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(0);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ dependencies: ['legacy'] });
+    expect(stdout).toContain('doctor --config <options.json> --offline --strict');
     expect(stdout).toContain('prepare --config <options.json> --strict');
+    expect(stdout).toContain('verify a build with the same config');
     expect(stdout).toContain('offline: true and strict: true');
     expect(await runCli(['init', '--root', root, '--write-config', config], output)).toBe(1);
     expect(stderr).toContain('EEXIST');
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('explains that init suggestions still need unresolved errors addressed before strict builds', async () => {
+  it('preserves explicit redirect rules and explains unresolved errors in init', async () => {
     writeAlias();
     writeFileSync(
       join(root, 'node_modules/legacy/package.json'),
@@ -311,10 +310,27 @@ describe('doctor and prepare commands', () => {
         peerDependencies: { vue: '^2', runtime: '^1' },
       }),
     );
-    expect(await runCli(['init', 'legacy', '--root', root], output)).toBe(0);
+    const config = join(root, 'resolver.json');
+    const suggested = join(root, 'suggested.json');
+    const redirectRules = {
+      includeRedirects: { vue: ['legacy-widget'] },
+      excludeRedirects: { vue: ['modern-widget'] },
+    };
+    writeFileSync(config, JSON.stringify(redirectRules));
+    expect(
+      await runCli(
+        ['init', 'legacy', '--root', root, '--config', config, '--write-config', suggested],
+        output,
+      ),
+    ).toBe(0);
+    expect(JSON.parse(readFileSync(suggested, 'utf8'))).toEqual({
+      dependencies: ['legacy'],
+      ...redirectRules,
+    });
     expect(stdout).toContain('1 active aliases');
     expect(stdout).toContain('[PEER_NOT_DECLARED] runtime');
-    expect(stdout).toContain('Resolve any reported errors before using these options');
+    expect(stdout).toContain('keep any existing includeRedirects and excludeRedirects rules');
+    expect(stdout).toContain('Resolve any reported errors');
   });
 
   it.each(['doctor', 'init'])(

@@ -168,7 +168,7 @@ module.exports = {
 
 CLI 通过 `--config` 显式加载该对象，支持 JSON、ESM 的 `export default` 和 CommonJS 的 `module.exports`。模块中值为 `undefined` 的选项按省略处理，包名和命令行参数优先于文件中的对应选项。`--config`、`--root` 和选项中的相对 `projectRoot` 都以启动 CLI 的工作目录为基准。要以模块位置为基准，可在模块中用 `require('node:path').resolve(__dirname, '..')` 生成绝对路径。
 
-`doctor` 用于排查。运行 `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` 检查本地安装树。加上 `--json` 会输出版本为 1 的报告，包含候选 alias、有效 alias、诊断和安装结果。省略命令行和选项文件中的入口包名时，`doctor` 扫描工程的 `dependencies` 和已安装的 `optionalDependencies`，跳过 npm alias 声明。
+`doctor` 用于排查。运行 `pnpm exec deps-conflict-resolver doctor --config ./tools/legacy-deps.cjs --offline --strict` 检查本地安装树。加上 `--json` 会输出版本为 1 的报告，包含候选 alias、有效 alias、诊断和安装结果。`actions` 按诊断代码和包名去重，所有诊断明细仍可在 `diagnostics` 中查看。省略命令行和选项文件中的入口包名时，`doctor` 扫描工程的 `dependencies` 和已安装的 `optionalDependencies`，跳过 npm alias 声明。
 
 缺少 alias 或需要更新时，用同一组入口运行 `pnpm exec deps-conflict-resolver prepare --config ./tools/legacy-deps.cjs --strict`。在线准备由包管理器更新清单和锁文件，遇到安装前已知的阻塞错误会停止。
 
@@ -200,11 +200,13 @@ module.exports = {
 
 ### 预览入口配置
 
-入口包名还不清楚时，可以用 `init` 根据已安装包的清单和显式 `peerOverrides` 获取建议。用 `--write-config` 将建议写入新的 JSON 文件，确认后供构建与按需准备共用。
+入口包名还不清楚时，可以用 `init` 根据已安装包的清单和显式 `peerOverrides` 获取建议。`--config` 可传入已有配置，建议会保留其中的 `includeRedirects` 和 `excludeRedirects`。用 `--write-config` 将建议写入新的 JSON 文件。
 
 ```bash
 pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
 ```
+
+核对建议的入口和显式重定向规则。用 `doctor --config ./legacy-deps.json --offline --strict` 检查本地安装树，再用同一份配置验证实际构建。
 
 使用过预览版的项目，把构建配置中的 `preparedPlan: true` 替换为 `offline: true`，并使用普通的 `prepare --strict`。发布包包含迁移记录。 [变更日志](./CHANGELOG.md#preview-migration)
 
