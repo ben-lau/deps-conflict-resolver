@@ -80,7 +80,8 @@ function scheduleEdit(change, reject) {
 }
 try {
   link(join(engineRoot, 'node_modules/vite'), join(root, 'node_modules/vite'));
-  for (const name of ['semver', 'yaml'])
+  const { dependencies } = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8'));
+  for (const name of Object.keys(dependencies))
     link(join(repository, 'node_modules', name), join(root, 'node_modules', name));
   const pluginRoot = join(root, 'node_modules/deps-conflict-resolver');
   mkdirSync(pluginRoot, { recursive: true });
