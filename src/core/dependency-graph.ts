@@ -242,5 +242,29 @@ export function buildInstalledDependencyGraph(
     }
   }
 
+  if (workspaceParents.size > 0) {
+    const host = readPackageJsonCached(projectRoot);
+    const declared = {
+      ...host?.dependencies,
+      ...host?.optionalDependencies,
+      ...host?.devDependencies,
+      ...host?.peerDependencies,
+    };
+    for (const [name, instances] of rootRequests) {
+      if (Object.hasOwn(declared, name)) continue;
+      for (const [id, owners] of instances) {
+        // A hoisted lookup is a fallback for configured entries with no known
+        // owner. Once the same instance has a workspace declaration, keep the
+        // real request without treating host visibility as another declaration.
+        if (owners.some(({ ownerPath }) => ownerPath !== projectRoot)) {
+          instances.set(
+            id,
+            owners.filter(({ ownerPath }) => ownerPath !== projectRoot),
+          );
+        }
+      }
+    }
+  }
+
   return { nodes, roots: [...roots], rootRequests, workspaceParents };
 }

@@ -948,6 +948,62 @@ describe('diagnostics and deterministic offline operation', () => {
   });
 
   it.each([
+    { range: '>=2 <4', edge: true },
+    { range: '>=2 <4', edge: false },
+    { range: '^3', edge: true },
+  ])(
+    'keeps an outer redirect away from a shared importer requiring $range (edge: $edge)',
+    async ({ range, edge }) => {
+      const root = project({
+        dependencies: {
+          a: '1.0.0',
+          b: '1.0.0',
+          outer: '1.0.0',
+          runtime: '4.0.0',
+          runtime15: 'npm:runtime@1.5.0',
+          runtime35: 'npm:runtime@3.5.0',
+        },
+      });
+      const outer = pkg(root, 'outer', {
+        ...(edge && { dependencies: { a: '1.0.0' } }),
+        peerDependencies: { runtime: '^1' },
+      });
+      const shared = pkg(outer, 'shared-entry', {});
+      for (const name of ['a', 'b'])
+        symlinkSync(shared, join(root, 'node_modules', name), 'junction');
+      pkg(root, 'runtime', { version: '4.0.0' });
+      pkg(root, 'runtime15', { name: 'runtime', version: '1.5.0' });
+      pkg(root, 'runtime35', { name: 'runtime', version: '3.5.0' });
+      const options = {
+        ...baseOptions(root, ['outer', 'a', 'b']),
+        offline: true,
+        peerOverrides: { a: { runtime: '>=1 <3' }, b: { runtime: range } },
+      };
+      const loose = await createResolver(options);
+      expect(loose.resolveModule('runtime', join(outer, 'index.js'))).toBe('runtime15');
+      expect(loose.resolveModule('runtime', join(shared, 'index.js'))).toBeNull();
+      await expect(createResolver({ ...options, strict: true })).rejects.toMatchObject({
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({
+            code: range === '^3' ? 'AMBIGUOUS_IMPORTER' : 'OFFLINE_ALIAS_MISSING',
+            importerPaths: [shared],
+          }),
+        ]),
+      });
+      if (range === '^3') return;
+
+      pkg(root, 'runtime25', { name: 'runtime', version: '2.5.0' });
+      const manifestPath = join(root, 'package.json');
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as PackageJson;
+      manifest.dependencies!.runtime25 = 'npm:runtime@2.5.0';
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      const strict = await createResolver({ ...options, strict: true });
+      expect(strict.resolveModule('runtime', join(outer, 'index.js'))).toBe('runtime15');
+      expect(strict.resolveModule('runtime', join(shared, 'index.js'))).toBe('runtime25');
+    },
+  );
+
+  it.each([
     { range: '~2.6.0', sharesProvider: false },
     { range: '^2.6.0', sharesProvider: true },
   ])(
@@ -2898,6 +2954,46 @@ describe('resolution correctness with installed packages', () => {
       ResolutionError,
     );
   });
+
+  it.each(['owned', 'declared-by-host', 'shadowed'])(
+    'checks the actual owner of a hoisted workspace entry: %s',
+    async (layout) => {
+      const root = project({
+        workspaces: ['packages/*'],
+        dependencies: {
+          ui: 'workspace:*',
+          ...(layout === 'declared-by-host' && { legacy: '1.0.0' }),
+        },
+      });
+      const ui = join(root, 'packages/ui');
+      mkdirSync(ui, { recursive: true });
+      writeFileSync(
+        join(ui, 'package.json'),
+        JSON.stringify({
+          name: 'ui',
+          version: '1.0.0',
+          dependencies: { legacy: '1.0.0', runtime: '^3' },
+        }),
+      );
+      const legacy = pkg(root, 'legacy', { peerDependencies: { runtime: '^3' } });
+      pkg(root, 'runtime', { version: '3.5.0' });
+      if (layout === 'shadowed') pkg(ui, 'runtime', { version: '3.5.0' });
+      symlinkSync(ui, join(root, 'node_modules/ui'), 'junction');
+      const options = { ...baseOptions(root), offline: true, strict: true };
+
+      if (layout === 'owned') {
+        const resolver = await createResolver(options);
+        expect(resolver.getDiagnostics()).toEqual([]);
+        expect(resolver.resolveModule('runtime', join(legacy, 'index.js'))).toBeNull();
+      } else {
+        await expect(createResolver(options)).rejects.toMatchObject({
+          diagnostics: expect.arrayContaining([
+            expect.objectContaining({ code: 'PEER_NOT_DECLARED', packageName: 'runtime' }),
+          ]),
+        });
+      }
+    },
+  );
 
   it.each(['owned', 'shadowed', 'unrelated'])(
     'resolves workspace peer ownership across cyclic routes in either manifest order: %s',
