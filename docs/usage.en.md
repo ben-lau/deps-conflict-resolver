@@ -43,9 +43,11 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 ## Configuration
 
+<!-- #region options -->
+
 | Option             | Type                                     | Default                           | Description                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------ | ---------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `dependencies`     | `string[]`                               | -                                 | Package names to analyze. Required by the build plugins and `createResolver`. See Diagnose, Prepare, and Build Offline for CLI package selection.                                                                                                                                                                                                                                          |
+| `dependencies`     | `string[]`                               | -                                 | Package names to analyze. Required by the build plugins and `createResolver`. The CLI also accepts positional package names.                                                                                                                                                                                                                                                               |
 | `projectRoot`      | `string`                                 | Vite root / Webpack context / cwd | Project root directory path                                                                                                                                                                                                                                                                                                                                                                |
 | `autoInstall`      | `boolean`                                | `true`                            | Whether to auto-install missing aliased dependencies                                                                                                                                                                                                                                                                                                                                       |
 | `packageManager`   | `'auto' \| 'npm' \| 'yarn' \| 'pnpm'`    | `'auto'`                          | Package manager type. `'auto'` detects automatically                                                                                                                                                                                                                                                                                                                                       |
@@ -60,11 +62,12 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 ### Vite Plugin Exclusive Options
 
-| Option          | Type                 | Default    | Description                                |
-| --------------- | -------------------- | ---------- | ------------------------------------------ |
-| `enableInDev`   | `boolean`            | `true`     | Whether to enable in development mode      |
-| `enableInBuild` | `boolean`            | `true`     | Whether to enable in production build mode |
-| `ssr`           | `'manual' \| 'auto'` | `'manual'` | auto bundles affected SSR dependencies     |
+| Option                  | Type                 | Default    | Description                                                                 |
+| ----------------------- | -------------------- | ---------- | --------------------------------------------------------------------------- |
+| `enableInDev`           | `boolean`            | `true`     | Whether to enable in development mode                                       |
+| `enableInBuild`         | `boolean`            | `true`     | Whether to enable in production build mode                                  |
+| `ssr`                   | `'manual' \| 'auto'` | `'manual'` | auto bundles affected SSR dependencies                                      |
+| `beforeResolveCacheKey` | `string`             | —          | Key for external state read by a custom resolution hook during pre-bundling |
 
 ### Auto-Detection
 
@@ -83,6 +86,8 @@ Modern Yarn uses the scope registry in `.yarnrc.yml` when configured. Otherwise 
 The Yarn version in `packageManager` selects which configuration applies. When an unpinned project has a Classic lockfile and Modern configuration, online preparation checks the locally installed Yarn version. Offline preparation or an unavailable version check follows the Classic lockfile.
 
 Version queries use the detected registry. Alias installation inherits the package manager's own configuration. An explicit `registry` applies to both version queries and installation. With Modern Yarn, align a scope's `npmRegistryServer` with the explicit registry before installing. With Yarn Classic, scopes containing underscores or dots must match the explicit registry in `.npmrc`.
+
+<!-- #endregion options -->
 
 ## Diagnose, Prepare, and Build Offline
 
@@ -165,6 +170,8 @@ Vite applies scoped redirects before global aliases for matching importers. Othe
 
 Vite 6–8 verify pre-bundled peers against the source files recorded by the dev optimizer. On Vite 4–5, strict mode reports that the source cannot be verified when a peer requiring a check resolves to a pre-bundled file.
 
+<!-- #region watch -->
+
 When a watch build runs, the plugin rechecks observed dependency inputs and installation paths, including transitive dependencies and previously used aliases.
 
 | Change                                              | `vite build --watch` 4–7                                     | `vite build --watch` 8                                                              | Webpack 5 watch                                                              |
@@ -177,6 +184,8 @@ When a watch build runs, the plugin rechecks observed dependency inputs and inst
 Vite 8 stops before writing when it requests a restart and preserves the previous output. A regular strict Vite build also requests a restart if lookups change after configuration. A generated `ssr: 'auto'` externalization change requires a restart. Custom `beforeResolve` targets resolve from the original importer. Plugin-generated aliases resolve from the host project.
 
 Vite 4–7 uses additional directory watches for tracked installation links and falls back to polling if native watches are unavailable. When build Chokidar polling is enabled, it follows the configured interval and groups checks by installation directory. Restart the watcher to subscribe to aliases declared and installed after it started.
+
+<!-- #endregion watch -->
 
 `PEER_PROVIDER_MISMATCH` reports a nested provider that shadows a compatible host version. An entry can use its installed provider when the affected peer requests already share that compatible instance. `TRANSITIVE_PEER_CONFLICT` points out incompatible peers of direct children when the selected entry omits the declaration.
 
@@ -274,7 +283,7 @@ import Vue from 'vue'; // → resolves to vue (3.x)
 
 ### Behavioral Boundaries
 
-- **Conflict Detection Scope**: The resolver checks each entry instance selected by `dependencies` for peer conflicts against the host project. Transitive peers contribute to the installed graph and redirect matching. Entry peers marked `optional: true` are skipped entirely and produce no conflict, missing-peer warning, or alias.
+- **Conflict Detection Scope**: The resolver checks each entry instance selected by `dependencies` for peer conflicts against the host project. Transitive peers contribute to the installed graph and redirect matching. Entry peers marked `optional: true` do not trigger alias planning or missing-peer errors. A visible incompatible optional peer can still produce a warning.
 - **Redirect Scope**: Packages that declare conflicting peers and all their sub-dependencies (`dependencies` + `peerDependencies` recursively) are added to the redirect candidate list. The conflict target packages themselves (e.g., `vue`, `vue-router`), as well as descendants whose declared `peerDependencies` or `dependencies` match the host version but are incompatible with the selected alias (for example a Vue 3 package with `peerDependencies: { vue: "3.x" }` reached through a Vue 2 tree, along with its exclusive subtree), are automatically skipped to prevent host-compatible packages from being redirected to the older alias.
 - **Nested Versions**: The installed dependency graph is keyed by normalized package directories, and each child is resolved relative to its owning package. Nested instances with the same name but different versions remain distinct. Automatic redirects match the importer's physical path, so `excludeRedirects` applies to individual package instances and their subtrees.
 - When a request matches both `includeRedirects` and `excludeRedirects`, the exclusion takes precedence. For example, with `{ vue: ['legacy-helper'] }` in both settings, the bundler resolves `import 'vue'` from `legacy-helper` normally. With an active Vue redirect rule, `explainResolution()` reports `excluded` for that importer.
@@ -287,6 +296,8 @@ import Vue from 'vue'; // → resolves to vue (3.x)
 ## Advanced Usage
 
 ### Hooks
+
+<!-- #region hooks -->
 
 ```typescript
 depsConflictResolverVitePlugin({
@@ -319,6 +330,8 @@ depsConflictResolverVitePlugin({
 Vite captures `beforeResolve` during configuration resolution, including callbacks registered by `onAnalysisComplete` or `onInstallComplete`. To update behavior from `buildStart`, declare a `beforeResolve` callback up front and update the data it closes over. Both esbuild and Rolldown apply the configured callback to imports within pre-bundled dependencies. To reuse the pre-bundle, use `beforeResolveCacheKey` to identify external state the callback reads, such as environment variables or redirect tables. Changes to the callback source also invalidate the cache. Vite rebuilds the pre-bundle on configuration resolution when a custom callback has no cache key.
 
 `onInstallComplete` runs after an installation attempt and receives only confirmed installed or reused mappings. Use `getInstallResult()` for complete outcomes and `getDiagnostics()` for unresolved conditions.
+
+<!-- #endregion hooks -->
 
 ### Fine-Grained Redirect Control (peerOverrides + includeRedirects + excludeRedirects)
 

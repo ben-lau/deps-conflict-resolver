@@ -43,9 +43,11 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 ## 配置选项
 
+<!-- #region options -->
+
 | 选项               | 类型                                     | 默认值                            | 说明                                                                                                                                                                                                                                                                                                 |
 | ------------------ | ---------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dependencies`     | `string[]`                               | -                                 | 需要分析的依赖包名，构建插件和 `createResolver` 必填。CLI 的入口选择规则见下方「诊断、准备与离线构建」。                                                                                                                                                                                             |
+| `dependencies`     | `string[]`                               | -                                 | 需要分析的依赖包名，构建插件和 `createResolver` 必填。CLI 也可以直接接收包名。                                                                                                                                                                                                                       |
 | `projectRoot`      | `string`                                 | Vite root / Webpack context / cwd | 项目根目录路径                                                                                                                                                                                                                                                                                       |
 | `autoInstall`      | `boolean`                                | `true`                            | 是否自动安装缺失的别名依赖                                                                                                                                                                                                                                                                           |
 | `packageManager`   | `'auto' \| 'npm' \| 'yarn' \| 'pnpm'`    | `'auto'`                          | 包管理器类型，`'auto'` 自动检测                                                                                                                                                                                                                                                                      |
@@ -60,11 +62,12 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 
 ### Vite 插件专属选项
 
-| 选项            | 类型                 | 默认值     | 说明                           |
-| --------------- | -------------------- | ---------- | ------------------------------ |
-| `enableInDev`   | `boolean`            | `true`     | 是否在开发模式（dev）下启用    |
-| `enableInBuild` | `boolean`            | `true`     | 是否在构建模式（build）下启用  |
-| `ssr`           | `'manual' \| 'auto'` | `'manual'` | auto 将受影响依赖纳入 SSR 构建 |
+| 选项                    | 类型                 | 默认值     | 说明                                       |
+| ----------------------- | -------------------- | ---------- | ------------------------------------------ |
+| `enableInDev`           | `boolean`            | `true`     | 是否在开发模式（dev）下启用                |
+| `enableInBuild`         | `boolean`            | `true`     | 是否在构建模式（build）下启用              |
+| `ssr`                   | `'manual' \| 'auto'` | `'manual'` | auto 将受影响依赖纳入 SSR 构建             |
+| `beforeResolveCacheKey` | `string`             | —          | 标识自定义解析钩子在预构建中读取的外部状态 |
 
 ### 自动检测
 
@@ -83,6 +86,8 @@ const resolved = resolver.resolveModule('vue', '/path/to/importer.js');
 `packageManager` 中的 Yarn 版本决定使用哪套配置。未固定版本且 Classic 锁文件与现代配置并存时，在线准备查询本机 Yarn 版本。离线准备和无法确认版本的项目按 Classic 锁文件处理。
 
 版本查询使用自动检测的结果，别名安装继承包管理器自己的配置。显式设置 `registry` 时，版本查询和别名安装优先使用该设置。使用现代 Yarn 时，如目标 scope 的 `npmRegistryServer` 与显式地址冲突，安装前需先将两者对齐。Yarn Classic 无法通过环境变量覆盖含下划线或点号的 scope 键，遇到冲突时请在 `.npmrc` 中对齐该 scope 的源地址。
+
+<!-- #endregion options -->
 
 ## 诊断、准备与离线构建
 
@@ -165,6 +170,8 @@ Vite 优先对命中规则的 importer 应用重定向，其他请求仍由 Vite
 
 Vite 6–8 在开发时按当前预构建记录的源文件校验 peer。Vite 4–5 遇到需要核验的 peer 被解析成预构建文件时，严格模式会报告无法验证其来源。
 
+<!-- #region watch -->
+
 每次触发构建 Watch 时，插件会复核已观测到的依赖输入和安装位置，包括传递依赖和此前使用的别名。
 
 | 变更                           | `vite build --watch` 4–7         | `vite build --watch` 8                         | Webpack 5 Watch                            |
@@ -177,6 +184,8 @@ Vite 6–8 在开发时按当前预构建记录的源文件校验 peer。Vite 4�
 Vite 8 在要求重启时会在写出前停止，保留上一份产物。普通 Vite 严格构建在配置后发现查找结果变化时也会要求重启。生成的 `ssr: 'auto'` 外置策略变化时需要重启。自定义 `beforeResolve` 的返回值从原 importer 解析，插件生成的别名从宿主工程解析。
 
 Vite 4–7 对已追踪的安装链接使用额外的目录监听。原生目录监听不可用时会轮询。显式启用构建的 `chokidar.usePolling` 时，沿用配置的轮询间隔，并按安装目录合并检查。Watch 启动后才声明并安装新别名时，请重启以监听该位置。
+
+<!-- #endregion watch -->
 
 入口实际使用的嵌套 peer 与要求不符时，可能报告 `PEER_PROVIDER_MISMATCH`，即使宿主另有一个兼容版本。入口和相关 peer 请求已经共用兼容的本地实例时，可以直接使用原生解析。`TRANSITIVE_PEER_CONFLICT` 提示已配置入口漏写的 peer 在其直接子依赖处存在版本冲突，供补充入口或修正声明。
 
@@ -274,7 +283,7 @@ import Vue from 'vue'; // → 解析到 vue (3.x)
 
 ### 行为边界
 
-- **冲突检测范围**：只检测用户指定的 `dependencies` 所选入口实例的 `peerDependencies` 与主工程的版本冲突。子依赖的 `peerDependencies` 会参与依赖图构建和运行时重定向判断，但不会单独触发别名安装。标记为 `optional: true` 的入口 peer 会完全跳过，不产生冲突、missing 警告或 alias。
+- **冲突检测范围**：只检测用户指定的 `dependencies` 所选入口实例的 `peerDependencies` 与主工程的版本冲突。子依赖的 `peerDependencies` 会参与依赖图构建和运行时重定向判断，但不会单独触发别名安装。标记为 `optional: true` 的入口 peer 不会触发别名规划或缺失错误。已安装但不兼容的可选 peer 仍可能产生警告。
 - **重定向范围**：冲突 peer 的声明包及其 `dependencies`/`peerDependencies` 会递归加入重定向候选列表；冲突目标包自身（如 `vue`、`vue-router`），以及明确声明仅兼容宿主版本而不兼容目标别名的子依赖（如 Vue 2 依赖树中触达的 `peerDependencies: { vue: "3.x" }` 包及其专有子树）会自动跳过，避免主工程或宿主生态包被误重定向。
 - **嵌套版本**：依赖图以规范化的实际安装目录为节点，并从所属包目录解析子依赖。同名但不同版本的嵌套实例会保留为不同节点。自动重定向按 importer 的物理路径匹配，`excludeRedirects` 也会作用于具体实例及其子树。
 - 同一个请求同时命中 `includeRedirects` 和 `excludeRedirects` 时，以排除为准。例如同时用 `{ vue: ['legacy-helper'] }` 配置两项，`legacy-helper` 内的 `import 'vue'` 交给构建器解析。已有 Vue 重定向规则时，可以用 `explainResolution()` 检查该 importer 的 `excluded` 结果。
@@ -287,6 +296,8 @@ import Vue from 'vue'; // → 解析到 vue (3.x)
 ## 高级用法
 
 ### 钩子函数
+
+<!-- #region hooks -->
 
 ```typescript
 depsConflictResolverVitePlugin({
@@ -319,6 +330,8 @@ depsConflictResolverVitePlugin({
 Vite 在配置解析完成时确定 `beforeResolve`，包括在 `onAnalysisComplete` 或 `onInstallComplete` 中注册的回调。需要从 `buildStart` 更新行为时，请预先声明 `beforeResolve`，再通过闭包更新它使用的数据。esbuild 和 Rolldown 预构建都会对依赖内部的模块请求应用已配置的回调。要复用预构建缓存，请用 `beforeResolveCacheKey` 标识回调读取的外部状态，例如环境变量或重定向表。回调源码变化会自动使缓存失效。自定义回调没有缓存键时，Vite 会在每次解析配置后重新预构建。
 
 `onInstallComplete` 在安装尝试结束后触发，参数只包含确认成功安装或复用的映射；完整安装结果通过 `getInstallResult()` 获取，未解决条件通过 `getDiagnostics()` 获取。
+
+<!-- #endregion hooks -->
 
 ### 精细控制重定向范围（peerOverrides + includeRedirects + excludeRedirects）
 
