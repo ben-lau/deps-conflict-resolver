@@ -252,7 +252,7 @@ describe('strict peer validation across installation', () => {
   );
 
   it.each([false, true])(
-    'rechecks peer resolution after reusing a planned alias (same importer=%s)',
+    'validates importer constraints before reusing installed aliases (same importer=%s)',
     async (sameImporter) => {
       const root = makeProjectRoot();
       const older = join(root, 'node_modules/older');
@@ -311,10 +311,16 @@ describe('strict peer validation across installation', () => {
           diagnostics: [
             expect.objectContaining({
               code: 'AMBIGUOUS_IMPORTER',
-              aliases: [recentAlias, 'runtime26'],
               importerPaths: [older],
+              requestedBy: ['older', 'recent'],
             }),
           ],
+          preparation: {
+            installation: null,
+            aliases: expect.not.arrayContaining([
+              expect.objectContaining({ importerPaths: expect.arrayContaining([older]) }),
+            ]),
+          },
         });
       } else {
         const resolver = await initializing;
