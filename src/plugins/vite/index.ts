@@ -1,6 +1,11 @@
-import type { Alias, Plugin, SSROptions, UserConfig, ResolvedConfig } from 'vite';
+import type { Alias, Plugin, UserConfig, ResolvedConfig } from 'vite';
 import { randomUUID } from 'node:crypto';
-import type { PluginConfig, PluginHooks, AliasPathMapping } from '../../types/index';
+import type {
+  AnalysisResult,
+  PluginConfig,
+  PluginHooks,
+  AliasPathMapping,
+} from '../../types/index';
 import {
   assertSupportedOptions,
   DepsConflictResolver,
@@ -12,7 +17,7 @@ import {
   type PackageLookups,
 } from '../../utils/dependency-inputs';
 import { createLogger, LogLevel, withLogLevel } from '../../utils/logger';
-import { createFilter, mergeConfig, normalizePath, version as viteVersion } from 'vite';
+import { mergeConfig, normalizePath, version as viteVersion } from 'vite';
 import {
   aliasRequestFilter,
   createOptimizerOptions,
@@ -20,6 +25,7 @@ import {
   type SsrExternalPolicy,
 } from './optimizer';
 import { createSsrExternalPolicy } from './ssr-external';
+import { planSsrPolicy, readSsrSettings, type SsrPolicy } from './ssr-policy';
 import { InstalledProviderWatch } from './installed-provider-watch';
 import { escapeRegex } from '../../utils/regex';
 import { isPathLikeRequest, isVirtualModuleRequest } from '../../utils/module-request';
@@ -47,19 +53,6 @@ function withViteLogger<T>(config: ResolvedConfig, debug: boolean, task: () => T
   });
 }
 
-function ssrSettings(config: ResolvedConfig) {
-  const environment = config.environments?.ssr;
-  const resolve: Pick<SSROptions, 'external' | 'noExternal'> = mergeConfig(
-    { resolve: { external: config.ssr?.external, noExternal: config.ssr?.noExternal } },
-    { resolve: environment?.resolve ?? {} },
-  ).resolve;
-  const optimizer: NonNullable<SSROptions['optimizeDeps']> = mergeConfig(
-    config.ssr?.optimizeDeps ?? {},
-    environment?.optimizeDeps ?? {},
-  );
-  return { resolve, optimizer };
-}
-
 interface BuildWatch {
   first: boolean;
   fingerprint: string;
@@ -69,7 +62,7 @@ interface BuildWatch {
   modified: Set<string>;
   removed: Set<string>;
   providers: Map<object, InstalledProviderWatch>;
-  verifySsrPolicy?: () => void;
+  verifySsrPolicy?: (analysis: AnalysisResult | null, fingerprint: string) => void;
 }
 
 interface EnvironmentWatch {
@@ -215,9 +208,6 @@ function mergeOptimizer(
 export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plugin {
   assertSupportedOptions(options);
   let resolver: DepsConflictResolver | null = null;
-  let resolveSsrExternal: SsrExternalPolicy['resolve'] | undefined;
-  let ssrExternalEnabled = false;
-  let isSsrExternal: SsrExternalPolicy['isExternal'] | undefined;
   let requestFilter: RegExp | undefined;
   let configured: ResolvedConfig | undefined;
   let filterRequests = true;
@@ -245,88 +235,12 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
     return config.isWorker && mainConfig?.plugins.includes(plugin) ? mainConfig : config;
   }
 
-  function runtimeConfig(
+  function configureRuntime(
     config: ResolvedConfig,
     activeResolver: DepsConflictResolver,
-    aliasPathMappings: AliasPathMapping[],
-    ssrInput: ReturnType<typeof ssrSettings>,
-  ): UserConfig | undefined {
-    const command = config.command;
-    // 获取分析结果
-    const { analysis: analysisResult } = getResolverBuild(activeResolver).snapshot();
-
-    if (!analysisResult) return undefined;
-    if (aliasPathMappings.length === 0) {
-      logger.debug('No active alias mappings');
-      if (optimizerHookKey === undefined && !resolverOptions.strict && !options.debug)
-        return undefined;
-    } else {
-      logger.info(`Configured ${aliasPathMappings.length} alias redirections`);
-    }
-    const activeOptions = activeResolver.getOptions();
-    const projectRoot = activeOptions.projectRoot;
-
-    // 收集需要包含在 optimizeDeps 中的别名包
-    const aliasPackages = Array.from(new Set(aliasPathMappings.map((m) => m.aliasName)));
-    const activeNames = new Set(aliasPackages);
-    const ssrPackages = new Set(aliasPackages);
-    // Pre-bundle roots, then let the optimizer follow actual imports. Eagerly
-    // including every declared transitive dependency can load unused native
-    // addons and optional platform packages before any SSR entry requests them.
-    const ssrOptimizerPackages = new Set(aliasPackages);
-    for (const mapping of analysisResult.aliasMappings) {
-      if (!activeNames.has(mapping.aliasName)) continue;
-      const excluded = new Set(activeOptions.excludeRedirects?.[mapping.originalName] ?? []);
-      const usedBySegments = mapping.usedBy.flatMap((path) => path.split('>'));
-      const usedByOptimizerIds = mapping.usedBy
-        .map((path) => path.split('>'))
-        .filter((segments) => !segments.some((segment) => excluded.has(segment)))
-        .map((segments) => segments.join(' > '));
-      for (const name of [
-        ...mapping.allDependents,
-        ...usedBySegments,
-        ...(mapping.workspaceEntryNames ?? []),
-        ...(activeOptions.includeRedirects?.[mapping.originalName] ?? []),
-      ]) {
-        if (!excluded.has(name)) ssrPackages.add(name);
-      }
-      for (const name of [
-        ...usedByOptimizerIds,
-        ...(activeOptions.includeRedirects?.[mapping.originalName] ?? []).filter(
-          (entry) => !excluded.has(entry),
-        ),
-      ]) {
-        ssrOptimizerPackages.add(name);
-      }
-    }
-
-    const { resolve: ssrResolve, optimizer: ssrOptimizer } = ssrInput;
-    const external = ssrResolve.external;
-    const ssrExternal = Array.isArray(external) ? external : [];
-    const ssrExcluded = [...ssrExternal, ...(ssrOptimizer.exclude ?? [])];
-    const manualNoExternal = ssrResolve.noExternal;
-    const keepsInternal =
-      manualNoExternal === true
-        ? () => true
-        : manualNoExternal && (!Array.isArray(manualNoExternal) || manualNoExternal.length > 0)
-          ? createFilter(manualNoExternal, undefined, { resolve: false })
-          : () => false;
-    const allowsSsrOptimization = (name: string) => {
-      const segments = name.split(' > ');
-      const target = segments.at(-1) ?? name;
-      return (
-        (external !== true || keepsInternal(target)) &&
-        !segments.some((segment) =>
-          ssrExcluded.some(
-            (excluded) => segment === excluded || segment.startsWith(excluded + '/'),
-          ),
-        )
-      );
-    };
-
-    logger.debug(`Alias packages to include: ${aliasPackages.join(', ')}`);
-
-    // 创建 esbuild 插件用于预构建阶段的别名解析
+    policy: SsrPolicy | undefined,
+  ): void {
+    const { projectRoot } = activeResolver.getOptions();
     const optimizerOptions = {
       filterRequests: !hasResolveHook,
       hookKey: optimizerHookKey,
@@ -340,53 +254,53 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             }
           : undefined,
     };
-    const optimizeDeps = createOptimizerOptions(
+    const clientOptimizer = createOptimizerOptions(
       activeResolver,
       projectRoot,
       viteVersion,
       optimizerOptions,
     );
-    ssrExternalEnabled =
-      ssr === 'auto' && command === 'serve' && external === true && manualNoExternal !== true;
-    isSsrExternal = (packageName) => !keepsInternal(packageName);
-    const ssrOptimizeDeps = ssrExternalEnabled
+    mergeOptimizer(config.optimizeDeps, clientOptimizer);
+    const client = config.environments?.client;
+    if (client && client.optimizeDeps !== config.optimizeDeps)
+      mergeOptimizer((client.optimizeDeps ??= {}), clientOptimizer);
+
+    if (!policy) return;
+    // Do not reassign resolve.alias here: Vite already created its alias
+    // plugin. resolveId and the optimizer resolve through the final resolver.
+    const environment = config.environments?.ssr;
+    config.ssr.noExternal = mergeConfig(
+      { ssr: { noExternal: config.ssr.noExternal } },
+      { ssr: { noExternal: policy.noExternal } },
+    ).ssr.noExternal;
+    if (environment)
+      (environment.resolve ??= {} as typeof environment.resolve).noExternal = mergeConfig(
+        { ssr: { noExternal: environment.resolve.noExternal } },
+        { ssr: { noExternal: policy.noExternal } },
+      ).ssr.noExternal;
+
+    if (!policy.optimizeDeps) return;
+    const { isExternal, include, exclude } = policy.optimizeDeps;
+    let resolveSsrExternal: SsrExternalPolicy['resolve'] | undefined;
+    const ssrOptimizer = isExternal
       ? createOptimizerOptions(activeResolver, projectRoot, viteVersion, {
           ...optimizerOptions,
           ssrExternal: {
-            isExternal: (packageName) => !keepsInternal(packageName),
+            isExternal,
             resolve: (source, importer, isRequire) => {
               if (!resolveSsrExternal) throw new Error('SSR external resolver is not initialized');
               return resolveSsrExternal(source, importer, isRequire);
             },
           },
         })
-      : optimizeDeps;
-
-    // 返回要合并的配置
-    return {
-      ...(ssr === 'auto'
-        ? {
-            ssr: {
-              noExternal:
-                ssrResolve.noExternal === true
-                  ? true
-                  : [...ssrPackages].filter(allowsSsrOptimization),
-              ...(command === 'serve'
-                ? {
-                    optimizeDeps: {
-                      ...ssrOptimizeDeps,
-                      include: [...ssrOptimizerPackages].filter(allowsSsrOptimization),
-                      // Vite's SSR optimizer is a separate bundler; forward
-                      // explicit externals so nested imports stay external too.
-                      exclude: ssrExternal,
-                    },
-                  }
-                : {}),
-            },
-          }
-        : {}),
-      optimizeDeps,
-    };
+      : clientOptimizer;
+    const addition = { ...ssrOptimizer, include, exclude };
+    config.ssr.optimizeDeps ??= {};
+    mergeOptimizer(config.ssr.optimizeDeps, addition);
+    if (environment && environment.optimizeDeps !== config.ssr.optimizeDeps)
+      mergeOptimizer((environment.optimizeDeps ??= {}), addition);
+    if (isExternal)
+      resolveSsrExternal = createSsrExternalPolicy(config, projectRoot, isExternal).resolve;
   }
 
   const plugin: Plugin = {
@@ -421,9 +335,6 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       for (const providers of watch?.providers.values() ?? []) providers.close();
       watch = undefined;
       configuredLookups = undefined;
-      ssrExternalEnabled = false;
-      resolveSsrExternal = undefined;
-      isSsrExternal = undefined;
       if (!enabledFor(config.command)) {
         configured = config;
         return;
@@ -497,9 +408,10 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       // Worker builds inherit optimizer/SSR objects from the main config.
       // Only their module resolver is ours; keep those shared objects intact.
       if (config.isWorker) return;
+      const { analysis } = build.snapshot();
       if (config.command === 'serve') {
         const watched = new Set(config.configFileDependencies);
-        for (const file of getResolverBuild(active).snapshot().analysis?.watchFiles ?? []) {
+        for (const file of analysis?.watchFiles ?? []) {
           const path = normalizePath(file);
           // Vite ignores installed dependency directories by default. Track
           // project and linked source manifests as config inputs instead.
@@ -508,67 +420,60 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           config.configFileDependencies.push(path);
         }
       }
-      const ssrInput = ssrSettings(config);
-      const addition = withViteLogger(config, Boolean(options.debug), () => {
-        if (config.command === 'serve' && beforeResolve && beforeResolveCacheKey === undefined) {
-          logger.info(
-            'Vite will rebuild the pre-bundle for the custom beforeResolve hook. Set beforeResolveCacheKey to enable reuse while its inputs are unchanged.',
+      const ssrSettings = ssr === 'auto' ? readSsrSettings(config) : undefined;
+      const aliasPackages = aliasPathMappings.map(({ aliasName }) => aliasName);
+      const ssrPolicy =
+        ssrSettings &&
+        planSsrPolicy(
+          ssrSettings,
+          aliasPackages,
+          analysis?.aliasMappings ?? [],
+          active.getOptions(),
+          config.command,
+        );
+      if (watch && ssrSettings && ssrPolicy && ssrPolicy.noExternal !== true) {
+        const initial = new Set(ssrPolicy.noExternal);
+        let checkedAnalysis = analysis;
+        let checkedFingerprint = watch.fingerprint;
+        watch.verifySsrPolicy = (currentAnalysis, fingerprint) => {
+          if (currentAnalysis === checkedAnalysis && fingerprint === checkedFingerprint) return;
+          const { noExternal } = planSsrPolicy(
+            ssrSettings,
+            active.getAliasPathMappings().map(({ aliasName }) => aliasName),
+            currentAnalysis?.aliasMappings ?? [],
+            active.getOptions(),
+            'build',
           );
-        }
-        return runtimeConfig(config, active, aliasPathMappings, ssrInput);
-      });
-      if (watch && ssr === 'auto' && ssrInput.resolve.noExternal !== true) {
-        const initial = [...((addition?.ssr?.noExternal as string[] | undefined) ?? [])]
-          .sort()
-          .join('\0');
-        watch.verifySsrPolicy = () => {
-          const current = runtimeConfig(config, active, active.getAliasPathMappings(), ssrInput);
-          const policy = [...((current?.ssr?.noExternal as string[] | undefined) ?? [])]
-            .sort()
-            .join('\0');
-          if (initial !== policy) {
+          if (
+            noExternal === true ||
+            noExternal.length !== initial.size ||
+            noExternal.some((name) => !initial.has(name))
+          ) {
             // Vite memoizes externalization decisions for the build environment.
             throw new Error(
               'Dependency redirects changed the SSR externalization policy. Restart the Vite watch build to use the new policy.',
             );
           }
+          checkedAnalysis = currentAnalysis;
+          checkedFingerprint = fingerprint;
         };
       }
-      if (!addition) return;
-      // Do not reassign resolve.alias here: Vite already created its alias
-      // plugin. resolveId and the optimizer resolve through the final resolver.
-      const clientOptimizer = addition.optimizeDeps;
-      if (clientOptimizer) {
-        mergeOptimizer(config.optimizeDeps, clientOptimizer);
-        const environment = config.environments?.client;
-        if (environment && environment.optimizeDeps !== config.optimizeDeps)
-          mergeOptimizer((environment.optimizeDeps ??= {}), clientOptimizer);
-      }
-      if (addition.ssr) {
-        config.ssr.noExternal = mergeConfig(
-          { ssr: { noExternal: config.ssr.noExternal } },
-          { ssr: { noExternal: addition.ssr.noExternal } },
-        ).ssr.noExternal;
-        const environment = config.environments?.ssr;
-        if (environment)
-          (environment.resolve ??= {} as typeof environment.resolve).noExternal = mergeConfig(
-            { ssr: { noExternal: environment.resolve.noExternal } },
-            { ssr: { noExternal: addition.ssr.noExternal } },
-          ).ssr.noExternal;
-        const ssrOptimizer = addition.ssr.optimizeDeps;
-        if (ssrOptimizer) {
-          config.ssr.optimizeDeps ??= {};
-          mergeOptimizer(config.ssr.optimizeDeps, ssrOptimizer);
-          if (environment && environment.optimizeDeps !== config.ssr.optimizeDeps)
-            mergeOptimizer((environment.optimizeDeps ??= {}), ssrOptimizer);
+      withViteLogger(config, Boolean(options.debug), () => {
+        if (config.command === 'serve' && beforeResolve && beforeResolveCacheKey === undefined) {
+          logger.info(
+            'Vite will rebuild the pre-bundle for the custom beforeResolve hook. Set beforeResolveCacheKey to enable reuse while its inputs are unchanged.',
+          );
         }
-      }
-      if (ssrExternalEnabled)
-        resolveSsrExternal = createSsrExternalPolicy(
-          config,
-          active.getOptions().projectRoot,
-          isSsrExternal!,
-        ).resolve;
+        if (!analysis) return;
+        if (aliasPathMappings.length === 0) {
+          logger.debug('No active alias mappings');
+          if (optimizerHookKey === undefined && !resolverOptions.strict && !options.debug) return;
+        } else {
+          logger.info(`Configured ${aliasPathMappings.length} alias redirections`);
+        }
+        logger.debug(`Alias packages to include: ${[...new Set(aliasPackages)].join(', ')}`);
+        configureRuntime(config, active, ssrPolicy);
+      });
     },
 
     applyToEnvironment(environment) {
@@ -631,7 +536,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         await session.refreshing;
         const fingerprint = active.getResolutionFingerprint();
         const previous = session.environments.get(environment);
-        const { packageLookups, observedPackagePaths } = build.snapshot();
+        const { analysis, packageLookups, observedPackagePaths } = build.snapshot();
         const packages = packageLookups?.paths;
         const configuredPaths = configuredLookups?.paths;
         const nativePaths =
@@ -656,7 +561,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           packageCache?.clear();
         }
         if (configured.build.ssr || this.environment?.config.consumer === 'server') {
-          withViteLogger(configured, Boolean(options.debug), () => session.verifySsrPolicy?.());
+          session.verifySsrPolicy?.(analysis, fingerprint);
         }
         session.fingerprint = fingerprint;
         // Rolldown may retain the path of a package whose alias is temporarily
