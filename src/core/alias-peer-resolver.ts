@@ -107,7 +107,7 @@ export async function planAliasPeerLinks(
     watchFiles?.add(join(canonicalPath(directory), 'package.json'));
     return readPackageJsonCached(directory);
   };
-  const workspace = createWorkspaceDetector(options.projectRoot);
+  const workspace = createWorkspaceDetector(options.projectRoot, watchFiles);
   const workspaceRoot = workspace.getWorkspaceRoot();
   const manifests = new Map<AliasMapping, PackageJson>();
   const installedPaths = new Map<AliasMapping, string>();

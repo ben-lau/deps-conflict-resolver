@@ -175,7 +175,7 @@ export class DependencyAnalyzer {
     this.declaredDeps = { ...this.rawDeclaredDeps };
 
     // 初始化 workspace 检测器
-    this.workspaceDetector = createWorkspaceDetector(options.projectRoot);
+    this.workspaceDetector = createWorkspaceDetector(options.projectRoot, this.watchFiles);
 
     // 解析 package.json 中的 npm: 协议别名
     this.parseExistingAliases();

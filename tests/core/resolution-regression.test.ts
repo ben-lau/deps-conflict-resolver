@@ -10,7 +10,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { resolveConfig } from 'vite';
 import { createRequire } from 'node:module';
 import { createResolver } from '../../src/core/resolver';
@@ -1115,6 +1115,91 @@ describe('resolution correctness with installed packages', () => {
       expect(createWorkspaceDetector(root).resolveVersionSpec('vue', spec, legacy)).toBe(range);
     },
   );
+
+  it.each(['workspace:*', 'workspace:../vue'])(
+    'verifies %s for a pnpm-injected peer using the installed source record',
+    async (spec) => {
+      const root = project({ dependencies: { legacy: 'workspace:*', vue: 'workspace:*' } });
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
+      const legacy = { name: 'legacy', version: '1.0.0', peerDependencies: { vue: spec } };
+      const vue = { name: 'vue', version: '3.5.0' };
+      const legacySource = join(root, 'packages/legacy');
+      const vueSource = join(root, 'packages/vue');
+      for (const [directory, manifest] of [
+        [legacySource, legacy],
+        [vueSource, vue],
+      ] as const) {
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
+      }
+
+      const legacyStore = join(root, 'node_modules/.pnpm/legacy@file+packages+legacy');
+      const vueStore = join(root, 'node_modules/.pnpm/vue@file+packages+vue');
+      const installedLegacy = pkg(legacyStore, 'legacy', legacy);
+      const installedVue = pkg(vueStore, 'vue', vue);
+      symlinkSync(installedLegacy, join(root, 'node_modules/legacy'), 'junction');
+      symlinkSync(installedVue, join(root, 'node_modules/vue'), 'junction');
+      symlinkSync(installedVue, join(legacyStore, 'node_modules/vue'), 'junction');
+      const options = {
+        ...baseOptions(root),
+        packageManager: 'pnpm' as const,
+        offline: true,
+        strict: true,
+      };
+      const unresolved = {
+        diagnostics: [
+          expect.objectContaining({ code: 'WORKSPACE_PEER_UNVERIFIED', packageName: 'vue' }),
+        ],
+      };
+      await expect(createResolver(options)).rejects.toMatchObject(unresolved);
+
+      const metadata = join(root, 'node_modules/.modules.yaml');
+      writeFileSync(
+        metadata,
+        JSON.stringify({
+          injectedDeps: {
+            'packages/legacy': [relative(root, installedLegacy)],
+            'packages/vue': [relative(root, installedVue)],
+          },
+        }),
+      );
+      const resolver = await createResolver(options);
+      expect(resolver.getDiagnostics()).toEqual([]);
+      expect(resolver.getAnalysisResult()?.watchFiles).toEqual(
+        expect.arrayContaining([metadata, join(vueSource, 'package.json')]),
+      );
+
+      writeFileSync(join(vueSource, 'package.json'), JSON.stringify({ ...vue, version: '3.5.1' }));
+      await expect(createResolver(options)).rejects.toMatchObject(unresolved);
+    },
+  );
+
+  it('rejects a workspace shorthand supplied by a different enclosing workspace', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', vue: 'workspace:*' } });
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/vue]\n');
+    const inner = join(root, 'nested');
+    const legacy = join(inner, 'packages/legacy');
+    const vue = join(root, 'packages/vue');
+    for (const [directory, manifest] of [
+      [legacy, { name: 'legacy', version: '1.0.0', peerDependencies: { vue: 'workspace:*' } }],
+      [vue, { name: 'vue', version: '3.5.0' }],
+    ] as const) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
+    }
+    writeFileSync(join(inner, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n');
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(legacy, join(root, 'node_modules/legacy'), 'junction');
+    symlinkSync(vue, join(root, 'node_modules/vue'), 'junction');
+
+    await expect(
+      createResolver({ ...baseOptions(root), offline: true, strict: true }),
+    ).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({ code: 'WORKSPACE_PEER_UNVERIFIED', importerPaths: [legacy] }),
+      ],
+    });
+  });
 
   it('requires a compatible peer to be visible from a linked entry', async () => {
     const root = project({ dependencies: { legacy: '1.0.0', vue: '3.5.0' } });
