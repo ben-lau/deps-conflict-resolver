@@ -76,6 +76,21 @@ function peerPlanKey(plans: PlannedAlias[]): string {
   return JSON.stringify(plans.map(({ mapping }) => [mapping.aliasName, mapping.resolvedVersion]));
 }
 
+function groupRequestsByImporter(requests: readonly DependencyPath[]): DependencyPath[][] {
+  const byImporter = new Map<string | DependencyPath, DependencyPath[]>();
+  for (const request of requests) {
+    const key = request.packagePath ?? request;
+    const group = byImporter.get(key);
+    if (group) group.push(request);
+    else byImporter.set(key, [request]);
+  }
+  return [...byImporter.values()];
+}
+
+function commonVersionIndices(left: Set<number>, right: Set<number>): Set<number> {
+  return left === right ? left : new Set([...left].filter((index) => right.has(index)));
+}
+
 /**
  * 已存在的别名信息（从 package.json 的 npm: 协议解析得到）
  */
@@ -643,6 +658,7 @@ export class DependencyAnalyzer {
 
       let conflictingRanges: DependencyPath[] = [];
       const undeclaredRequests: DependencyPath[] = [];
+      const rangesByImporter = new Map<string, Set<string>>();
 
       for (const request of requestedBy) {
         const { range: resolvedRange } = resolveDependencyRequirement(
@@ -651,6 +667,11 @@ export class DependencyAnalyzer {
           this.workspaceDetector,
           request.packagePath,
         );
+        if (mainVersion && request.packagePath) {
+          const ranges = rangesByImporter.get(request.packagePath) ?? new Set<string>();
+          ranges.add(resolvedRange);
+          rangesByImporter.set(request.packagePath, ranges);
+        }
 
         if (resolvedRange.startsWith('workspace:')) {
           const requester = request.path.join('>');
@@ -672,7 +693,11 @@ export class DependencyAnalyzer {
         if (!isDeclared) undeclaredRequests.push(request);
       }
       if (mainVersion && conflictingRanges.length > 0) {
-        conflictingRanges = this.excludeClosedPeerContexts(packageName, conflictingRanges);
+        conflictingRanges = this.excludeClosedPeerContexts(
+          packageName,
+          conflictingRanges,
+          rangesByImporter,
+        );
       }
 
       if (!isDeclared && undeclaredRequests.length > 0) {
@@ -732,6 +757,7 @@ export class DependencyAnalyzer {
   private excludeClosedPeerContexts(
     packageName: string,
     conflicts: DependencyPath[],
+    rangesByImporter: ReadonlyMap<string, ReadonlySet<string>>,
   ): DependencyPath[] {
     const graph = this.dependencyGraph;
     // Explicit scopes still need an alias. They can include consumers outside
@@ -746,7 +772,8 @@ export class DependencyAnalyzer {
     const providersByRange = new Map<string, string | null>();
     for (const request of conflicts) {
       const { requiredRange } = request;
-      const provider = this.getCompatibleInstalledPeerProvider(graph, packageName, request);
+      const ranges = request.packagePath ? rangesByImporter.get(request.packagePath) : undefined;
+      const provider = this.getCompatibleInstalledPeerProvider(graph, packageName, request, ranges);
       const previous = providersByRange.get(requiredRange);
       providersByRange.set(
         requiredRange,
@@ -775,16 +802,15 @@ export class DependencyAnalyzer {
     graph: InstalledDependencyGraph,
     packageName: string,
     request: DependencyPath,
+    ranges: Iterable<string> = [request.requiredRange],
   ): string | null {
     if (!request.packagePath) return null;
     const entry = graph.nodes.get(request.packagePath);
     const provider = entry && this.findGraphChildNode(entry, packageName);
-    if (
-      !provider ||
-      provider.manifest.name !== packageName ||
-      !satisfies(provider.version, request.requiredRange)
-    )
-      return null;
+    if (!provider || provider.manifest.name !== packageName) return null;
+    for (const range of ranges) {
+      if (!satisfies(provider.version, range)) return null;
+    }
 
     const scope = this.collectGraphRelatedPackageInstances([entry.id], [packageName], {
       packageName,
@@ -853,21 +879,27 @@ export class DependencyAnalyzer {
     const versionsByPackage = new Map<string, string[]>();
 
     // 按包名分组需要别名的冲突
-    const aliasNeeded = conflicts.filter((c) => c.needsAlias);
+    const aliasNeeded = conflicts
+      .filter((c) => c.needsAlias)
+      .map((conflict) => ({
+        packageName: conflict.packageName,
+        requests: this.aliasRequestsForConflict(conflict),
+      }));
 
     // 收集所有冲突包的名称
     const allConflictPackageNames = aliasNeeded.map((c) => c.packageName);
-    for (const { packageName, conflictingRanges } of aliasNeeded) {
+    for (const { packageName, requests } of aliasNeeded) {
       this.peerAliasRequests.set(packageName, {
-        all: conflictingRanges,
-        redirected: this.getRedirectedPeerRequests(packageName, conflictingRanges),
+        all: requests,
+        redirected: this.getRedirectedPeerRequests(packageName, requests),
       });
     }
 
     // 对于每个需要别名的包
-    for (const conflict of aliasNeeded) {
+    for (const { packageName, requests } of aliasNeeded) {
       const mappings = await this.createAliasMappingsForConflict(
-        conflict,
+        packageName,
+        requests,
         allConflictPackageNames,
         usedAliasNames,
         versionsByPackage,
@@ -912,6 +944,29 @@ export class DependencyAnalyzer {
     links.publish();
     this.diagnostics.push(...links.diagnostics);
     return resolved.map(({ mapping }) => mapping);
+  }
+
+  private aliasRequestsForConflict({
+    packageName,
+    requestedBy,
+    conflictingRanges,
+  }: PeerConflict): DependencyPath[] {
+    const redirected = new Map(conflictingRanges.map((request) => [request.path, request]));
+    const importers = new Set(conflictingRanges.map(({ packagePath }) => packagePath));
+    return requestedBy.flatMap((request) => {
+      const conflict = redirected.get(request.path);
+      if (conflict) return [conflict];
+      if (!request.packagePath || !importers.has(request.packagePath)) return [];
+      // A redirect changes the physical importer's provider for every entry
+      // that shares it, including entries satisfied by the host today.
+      const { range } = resolveDependencyRequirement(
+        packageName,
+        request.requiredRange,
+        this.workspaceDetector,
+        request.packagePath,
+      );
+      return [{ ...request, requiredRange: range }];
+    });
   }
 
   private async reselectAliasPlans(
@@ -1188,13 +1243,12 @@ export class DependencyAnalyzer {
    * 为单个冲突创建别名映射
    */
   private async createAliasMappingsForConflict(
-    conflict: PeerConflict,
+    packageName: string,
+    aliasRequests: DependencyPath[],
     allConflictPackageNames: string[],
     usedAliasNames: Set<string>,
     versionsByPackage: Map<string, string[]>,
   ): Promise<PlannedAlias[]> {
-    const { packageName, conflictingRanges } = conflict;
-
     logger.info(`Creating alias for "${packageName}"`);
 
     // 输出 workspace 检测结果（使用 info 级别以便用户看到）
@@ -1276,42 +1330,38 @@ export class DependencyAnalyzer {
       return [];
     }
 
-    // 先逐个匹配已安装的别名。多个请求匹配到同一个别名时合并为一个映射，
-    // 这样完全满足的冲突可以在没有 registry 的环境中完成分析。
+    // An existing alias must satisfy every request from the physical importer.
     const reusedAliasGroups = new Map<string, ReusedAliasGroup>();
-    const unresolvedRequests: DependencyPath[] = [];
-
-    // All names for one physical importer have to use the same provider.
-    const rangesByPath = new Map<string, Set<string>>();
-    for (const { packagePath, requiredRange } of conflict.requestedBy) {
-      if (!packagePath) continue;
-      const ranges = rangesByPath.get(packagePath) ?? new Set<string>();
-      ranges.add(
-        resolveDependencyRequirement(
-          packageName,
-          requiredRange,
-          this.workspaceDetector,
-          packagePath,
-        ).range,
+    const unresolvedGroups: DependencyPath[][] = [];
+    for (const requests of groupRequestsByImporter(aliasRequests)) {
+      const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
+      const existingAlias = this.findExistingAliasForRanges(
+        packageName,
+        ranges,
+        new Set(),
+        requests,
       );
-      rangesByPath.set(packagePath, ranges);
-    }
-    const sharedAliases = new Map<string, ExistingAliasMatch | null>();
-    for (const request of conflictingRanges) {
-      const { packagePath } = request;
-      const ranges = packagePath ? rangesByPath.get(packagePath) : undefined;
-      if (packagePath && ranges && ranges.size > 1 && !sharedAliases.has(packagePath)) {
-        sharedAliases.set(
-          packagePath,
-          this.findExistingAliasForRanges(packageName, [...ranges], new Set(), [request]),
-        );
-      }
-      const existingAlias =
-        (packagePath ? sharedAliases.get(packagePath) : undefined) ??
-        this.findExistingAliasForRanges(packageName, [request.requiredRange], new Set(), [request]);
 
       if (!existingAlias) {
-        unresolvedRequests.push(request);
+        const importer = requests[0]?.packagePath;
+        if (
+          importer &&
+          ranges.every(isValidRange) &&
+          ranges.some((range, index) =>
+            ranges.slice(index + 1).some((other) => !rangesIntersect(range, other)),
+          )
+        ) {
+          this.diagnostics.push({
+            code: 'AMBIGUOUS_IMPORTER',
+            severity: 'error',
+            packageName,
+            requestedBy: requests.map(({ path }) => path.join('>')),
+            importerPaths: [importer],
+            message: `One physical importer requires incompatible ${packageName} ranges (${ranges.join(' and ')})`,
+          });
+          continue;
+        }
+        unresolvedGroups.push(requests);
         continue;
       }
 
@@ -1319,11 +1369,11 @@ export class DependencyAnalyzer {
       const aliasIdentity = `${existingAlias.name}\0${existingAlias.installedPath ? canonicalPath(existingAlias.installedPath) : existingAlias.scope}\0${existingAlias.version}`;
       const reusedGroup = reusedAliasGroups.get(aliasIdentity);
       if (reusedGroup) {
-        reusedGroup.requests.push(request);
+        reusedGroup.requests.push(...requests);
       } else {
         reusedAliasGroups.set(aliasIdentity, {
           alias: existingAlias,
-          requests: [request],
+          requests: [...requests],
         });
       }
     }
@@ -1385,17 +1435,35 @@ export class DependencyAnalyzer {
       this.buildAliasPlans(packageName, plannedGroups, allConflictPackageNames);
 
     // 没有未匹配的请求时，不访问 registry。
-    if (unresolvedRequests.length === 0) {
+    if (unresolvedGroups.length === 0) {
       return finalizeMappings();
     }
 
+    const unresolvedRequests = unresolvedGroups.flat();
     if (this.options.offline) {
+      const jointRanges = unresolvedGroups
+        .map((requests) => [...new Set(requests.map(({ requiredRange }) => requiredRange))])
+        .filter((ranges) => ranges.length > 1)
+        .map((ranges) => ranges.join(' and '));
       this.diagnostics.push({
         code: 'OFFLINE_ALIAS_MISSING',
         severity: 'error',
         packageName,
         requestedBy: unresolvedRequests.map((request) => request.path.join('>')),
-        message: 'No installed alias satisfies ' + packageName + ' in offline mode',
+        ...(jointRanges.length > 0 && {
+          importerPaths: [
+            ...new Set(
+              unresolvedRequests.flatMap(({ packagePath }) => (packagePath ? [packagePath] : [])),
+            ),
+          ],
+        }),
+        message:
+          'No installed alias satisfies ' +
+          packageName +
+          ' in offline mode' +
+          (jointRanges.length
+            ? '. Each shared importer needs one version for ' + jointRanges.join(', ')
+            : ''),
       });
       return finalizeMappings();
     }
@@ -1428,20 +1496,22 @@ export class DependencyAnalyzer {
       return finalizeMappings();
     }
 
-    for (const request of unresolvedRequests) {
-      if (!versions.some((version) => satisfies(version, request.requiredRange))) {
-        this.diagnostics.push({
-          code: 'NO_MATCHING_VERSION',
-          severity: 'error',
-          packageName,
-          requestedBy: request.path,
-          message: 'No available version satisfies ' + packageName + '@' + request.requiredRange,
-        });
-      }
-    }
-
     // 仅对未匹配请求按范围兼容性分组
     const rangeGroups = this.groupRangesByCompatibility(unresolvedRequests, versions);
+    const grouped = new Set(rangeGroups.flat());
+    for (const requests of unresolvedGroups) {
+      const first = requests[0]!;
+      if (grouped.has(first)) continue;
+      const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
+      this.diagnostics.push({
+        code: 'NO_MATCHING_VERSION',
+        severity: 'error',
+        packageName,
+        requestedBy:
+          requests.length === 1 ? first.path : requests.map(({ path }) => path.join('>')),
+        message: 'No available version satisfies ' + packageName + '@' + ranges.join(' and '),
+      });
+    }
     logger.info(`Creating alias for "${packageName}": ${rangeGroups.length} version groups`);
 
     // 为每组规划别名映射，待所有版本确定后再统一构建作用域（以便跨版本别名剪枝）
@@ -1523,30 +1593,34 @@ export class DependencyAnalyzer {
       });
       candidates.set(request.requiredRange, matching);
     }
-    const ordered = requests
-      .map((request, index) => ({
-        request,
+    // Intersect each importer's requests before combining independent importers.
+    const ordered = groupRequestsByImporter(requests)
+      .map((unit, index) => ({
+        requests: unit,
         index,
-        matching: candidates.get(request.requiredRange)!,
+        matching: unit
+          .slice(1)
+          .reduce(
+            (matching, request) =>
+              commonVersionIndices(matching, candidates.get(request.requiredRange)!),
+            candidates.get(unit[0]!.requiredRange)!,
+          ),
       }))
       .sort((a, b) => a.matching.size - b.matching.size || a.index - b.index);
     const groups: Array<{ requests: DependencyPath[]; matching: Set<number> }> = [];
-    for (const { request, matching } of ordered) {
+    for (const { requests: unit, matching } of ordered) {
       if (matching.size === 0) continue;
       let added = false;
       for (const group of groups) {
-        const common =
-          group.matching === matching
-            ? matching
-            : new Set([...group.matching].filter((index) => matching.has(index)));
+        const common = commonVersionIndices(group.matching, matching);
         if (common.size > 0) {
           group.matching = common;
-          group.requests.push(request);
+          group.requests.push(...unit);
           added = true;
           break;
         }
       }
-      if (!added) groups.push({ requests: [request], matching });
+      if (!added) groups.push({ requests: unit, matching });
     }
     return groups.map((group) => group.requests);
   }
