@@ -35,7 +35,10 @@
     "!dist/cli.cjs.map",
     "!dist/cli.d.cts",
     "!dist/cli.d.ts",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs/usage.md",
+    "docs/usage.en.md"
   ],
   "type": "module",
   "sideEffects": false,
