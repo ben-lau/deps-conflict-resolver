@@ -1,11 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PackageInstaller, createPackageInstaller } from '../../src/core/package-installer';
 import { clearPackageJsonCache, fileExists } from '../../src/utils/fs';
-import { promises as fs, readFileSync } from 'fs';
+import { lstatSync, promises as fs, readFileSync } from 'node:fs';
 import { spawn } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { existsSync as realExistsSync, readFileSync as realReadFileSync } from 'node:fs';
 import type { ResolvedOptions, AliasMapping } from '../../src/types';
 import type {
   PackageManagerAdapter,
@@ -13,10 +12,11 @@ import type {
 } from '../../src/core/package-manager-adapter';
 
 // Mock 依赖
-vi.mock('fs', async () => {
-  const actual = await vi.importActual<typeof import('fs')>('fs');
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    lstatSync: vi.fn(),
     readFileSync: vi.fn(),
   };
 });
@@ -35,6 +35,10 @@ vi.mock('child_process', () => ({
   spawn: vi.fn(),
 }));
 
+const nativeFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+const { existsSync: realExistsSync, readFileSync: realReadFileSync } = nativeFs;
+const occupiedSlot = nativeFs.lstatSync('.');
+
 describe('PackageInstaller', () => {
   const mockOptions: ResolvedOptions = {
     dependencies: ['vue'],
@@ -52,6 +56,7 @@ describe('PackageInstaller', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(lstatSync).mockReset().mockImplementation(nativeFs.lstatSync);
     clearPackageJsonCache();
     installer = new PackageInstaller(mockOptions);
   });
@@ -95,7 +100,6 @@ describe('PackageInstaller', () => {
             join(aliasPath, 'package.json'),
             JSON.stringify({ name, version: '2.7.0' }),
           );
-          const nativeFs = await vi.importActual<typeof import('fs')>('fs');
           vi.mocked(fileExists).mockImplementation((path) => realExistsSync(path));
           vi.mocked(readFileSync).mockImplementation((path) => nativeFs.readFileSync(path, 'utf8'));
           const result = await new PackageInstaller({ ...mockOptions, projectRoot }).installAliases(
@@ -148,6 +152,7 @@ describe('PackageInstaller', () => {
     });
 
     it('should skip already installed aliases with correct version', async () => {
+      vi.mocked(lstatSync).mockReturnValue(occupiedSlot);
       vi.mocked(fileExists).mockReturnValue(true);
       vi.mocked(readFileSync).mockReturnValue(
         JSON.stringify({
@@ -175,11 +180,13 @@ describe('PackageInstaller', () => {
 
     it('should report reused and newly installed aliases separately', async () => {
       let installed = false;
-      vi.mocked(fileExists).mockImplementation(
-        (path) =>
-          path.toString().includes('aliased-vue2') ||
-          (installed && path.toString().includes('aliased-vue3')),
+      vi.mocked(lstatSync).mockImplementation((path) =>
+        path.toString().includes('aliased-vue2') ||
+        (installed && path.toString().includes('aliased-vue3'))
+          ? occupiedSlot
+          : undefined,
       );
+      vi.mocked(fileExists).mockReturnValue(true);
       vi.mocked(readFileSync).mockImplementation((path) =>
         JSON.stringify({
           name: 'vue',
@@ -294,7 +301,6 @@ describe('PackageInstaller', () => {
             join(aliasPath, 'package.json'),
             JSON.stringify({ name: 'vue', version: '2.6.14' }),
           );
-          const nativeFs = await vi.importActual<typeof import('fs')>('fs');
           vi.mocked(fileExists).mockImplementation((path) => realExistsSync(path));
           vi.mocked(readFileSync).mockImplementation((path) => nativeFs.readFileSync(path, 'utf8'));
           const install = vi.fn(async () => {
@@ -447,7 +453,8 @@ describe('PackageInstaller', () => {
     });
 
     it('should install when alias not exists', async () => {
-      vi.mocked(fileExists).mockReturnValueOnce(false).mockReturnValue(true);
+      vi.mocked(lstatSync).mockReturnValueOnce(undefined).mockReturnValue(occupiedSlot);
+      vi.mocked(fileExists).mockReturnValue(true);
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ name: 'vue', version: '2.7.0' }));
 
       const mockChild = createMockChildProcess(0);
@@ -587,6 +594,7 @@ describe('PackageInstaller', () => {
     });
 
     it('should handle package name mismatch in verification', async () => {
+      vi.mocked(lstatSync).mockReturnValue(occupiedSlot);
       vi.mocked(fileExists).mockReturnValue(true);
       vi.mocked(readFileSync).mockReturnValue(
         JSON.stringify({
@@ -619,6 +627,7 @@ describe('PackageInstaller', () => {
     });
 
     it('should handle package.json read error in verification', async () => {
+      vi.mocked(lstatSync).mockReturnValue(occupiedSlot);
       vi.mocked(fileExists).mockImplementation((path) => {
         // node_modules/aliased-vue 存在但 package.json 不存在
         return !path.toString().includes('package.json');
@@ -647,6 +656,7 @@ describe('PackageInstaller', () => {
     });
 
     it('should handle JSON parse error in verification', async () => {
+      vi.mocked(lstatSync).mockReturnValue(occupiedSlot);
       vi.mocked(fileExists).mockReturnValue(true);
       vi.mocked(readFileSync).mockReturnValue('invalid json');
 
@@ -670,6 +680,30 @@ describe('PackageInstaller', () => {
       expect(result.failed).toContain('aliased-vue');
       expect(result.errors).toContainEqual(expect.stringContaining('Alias collision'));
       expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+    });
+
+    it('protects an alias slot whose occupancy cannot be determined', async () => {
+      vi.mocked(lstatSync).mockImplementation(() => {
+        throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      });
+      const install = vi.fn();
+      const result = await new PackageInstaller(mockOptions, { install }).installAliases([
+        {
+          originalName: 'vue',
+          aliasName: 'vue2',
+          resolvedVersion: '2.7.0',
+          installSpec: 'vue2@npm:vue@2.7.0',
+          usedBy: ['legacy'],
+          allDependents: ['legacy'],
+        },
+      ]);
+
+      expect(install).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        success: false,
+        failed: ['vue2'],
+        errors: [expect.stringContaining('alias-path-inaccessible')],
+      });
     });
 
     it('should route installation through the supplied package manager adapter', async () => {

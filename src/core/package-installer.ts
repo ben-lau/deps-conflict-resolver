@@ -7,6 +7,7 @@ import {
   clearPackageJsonCache,
 } from '../utils/fs';
 import { join } from 'path';
+import { lstatSync } from 'node:fs';
 import semver from 'semver';
 import { createPackageManagerAdapter, type PackageManagerAdapter } from './package-manager-adapter';
 
@@ -23,6 +24,7 @@ interface InstalledAliasVerification {
   actualVersion: string | null;
   reason:
     | 'matched'
+    | 'alias-path-inaccessible'
     | 'missing-package-json'
     | 'invalid-package-json'
     | 'package-name-mismatch'
@@ -93,9 +95,26 @@ export class PackageInstaller {
       logger.warn(`Alias collision: ${JSON.stringify(collision)}`);
     };
 
-    const installedAliasPath = (aliasName: string): string | null => {
-      const local = join(this.options.projectRoot, 'node_modules', aliasName);
-      return fileExists(local) ? local : findPackagePath(aliasName, this.options.projectRoot);
+    const verifyAlias = (mapping: AliasMapping): InstalledAliasVerification | undefined => {
+      const local = join(this.options.projectRoot, 'node_modules', mapping.aliasName);
+      let occupied: boolean;
+      try {
+        // A dangling symlink still owns the local slot, even if Node can
+        // resolve a hoisted alias with the same name.
+        occupied = lstatSync(local, { throwIfNoEntry: false }) !== undefined;
+      } catch (error) {
+        logger.debug(`Unable to inspect alias path ${local}: ${String(error)}`);
+        return {
+          matches: false,
+          actualPackageName: null,
+          actualVersion: null,
+          reason: 'alias-path-inaccessible',
+        };
+      }
+      const path = occupied ? local : findPackagePath(mapping.aliasName, this.options.projectRoot);
+      return path
+        ? this.verifyInstalledVersion(path, mapping.originalName, mapping.resolvedVersion)
+        : undefined;
     };
     const reportMissing = (mapping: AliasMapping): void => {
       result.success = false;
@@ -103,49 +122,19 @@ export class PackageInstaller {
       result.errors.push('Alias is not installed or resolvable: ' + mapping.aliasName);
     };
 
-    for (const m of mappings) {
-      const aliasPath = installedAliasPath(m.aliasName);
-
-      // 没有 installSpec 表示复用现有别名，不需要安装
-      if (!m.installSpec) {
-        if (!aliasPath) {
-          reportMissing(m);
-          continue;
-        }
-        const verification = this.verifyInstalledVersion(
-          aliasPath,
-          m.originalName,
-          m.resolvedVersion,
-        );
-        if (!verification.matches) {
-          reportCollision(m, verification);
-          continue;
-        }
-
-        logger.debug(`Skipping ${m.aliasName}: reusing existing installation`);
-        result.reused.push(m.aliasName);
+    for (const mapping of mappings) {
+      const verification = verifyAlias(mapping);
+      if (!verification) {
+        if (mapping.installSpec) toInstall.push(mapping);
+        else reportMissing(mapping);
         continue;
       }
-
-      // 检查是否已安装
-      if (!aliasPath) {
-        toInstall.push(m); // 未安装，需要安装
-        continue;
-      }
-
-      // 已安装，验证版本是否正确
-      const verification = this.verifyInstalledVersion(
-        aliasPath,
-        m.originalName,
-        m.resolvedVersion,
-      );
       if (!verification.matches) {
-        reportCollision(m, verification);
+        reportCollision(mapping, verification);
         continue;
       }
-
-      logger.debug(`${m.aliasName} already installed with correct version`);
-      result.reused.push(m.aliasName);
+      logger.debug(`${mapping.aliasName} already installed with correct version`);
+      result.reused.push(mapping.aliasName);
     }
 
     if (toInstall.length === 0) {
@@ -171,16 +160,11 @@ export class PackageInstaller {
     result.reused = [];
     for (const mapping of mappings) {
       if (!reusedBeforeInstall.has(mapping.aliasName)) continue;
-      const aliasPath = installedAliasPath(mapping.aliasName);
-      if (!aliasPath) {
+      const verification = verifyAlias(mapping);
+      if (!verification) {
         reportMissing(mapping);
         continue;
       }
-      const verification = this.verifyInstalledVersion(
-        aliasPath,
-        mapping.originalName,
-        mapping.resolvedVersion,
-      );
       if (verification.matches) {
         result.reused.push(mapping.aliasName);
       } else {
@@ -190,18 +174,12 @@ export class PackageInstaller {
 
     if (installResult.success) {
       for (const mapping of toInstall) {
-        const aliasPath = installedAliasPath(mapping.aliasName);
-
-        if (!aliasPath) {
+        const verification = verifyAlias(mapping);
+        if (!verification) {
           reportMissing(mapping);
           continue;
         }
 
-        const verification = this.verifyInstalledVersion(
-          aliasPath,
-          mapping.originalName,
-          mapping.resolvedVersion,
-        );
         if (verification.matches) {
           result.installed.push(mapping.aliasName);
         } else {
