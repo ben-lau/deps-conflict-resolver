@@ -84,6 +84,11 @@ afterEach(() => {
 });
 
 describe('Vite final configuration', () => {
+  it('rejects the retired preparedPlan option when development is disabled', () => {
+    const previewOptions = { dependencies: ['legacy'], enableInDev: false, preparedPlan: true };
+    expect(() => plugin(previewOptions)).toThrow(/preparedPlan.*offline: true/);
+  });
+
   it.each([
     { watch: false, existingDirectory: false },
     { watch: true, existingDirectory: true },
