@@ -326,13 +326,14 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       filterRequests: !hasResolveHook,
       hookKey: optimizerHookKey,
       guardChanges: Boolean(resolverOptions.strict),
-      reportRun: options.debug
-        ? (engine: string, key: string, milliseconds: number) => {
-            config.logger.info(
-              `[${PLUGIN_NAME}] [DEBUG] Pre-bundle ${engine} ran in ${milliseconds.toFixed(1)}ms (key ${key})`,
-            );
-          }
-        : undefined,
+      reportRun:
+        options.debug && (config.logLevel ?? 'info') === 'info'
+          ? (engine: string, key: string, milliseconds: number) => {
+              config.logger.info(
+                `[${PLUGIN_NAME}] [DEBUG] Pre-bundle ${engine} ran in ${milliseconds.toFixed(1)}ms (key ${key})`,
+              );
+            }
+          : undefined,
     };
     const optimizeDeps = createOptimizerOptions(
       activeResolver,

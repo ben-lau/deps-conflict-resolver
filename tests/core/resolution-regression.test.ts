@@ -21,7 +21,6 @@ import { ResolutionError } from '../../src/core/resolution-error';
 import { mockRegistry } from '../support/registry';
 import { depsConflictResolverVitePlugin } from '../../src/plugins/vite';
 import { clearPackageJsonCache, getCachedRealPath } from '../../src/utils/fs';
-import { resetGlobalLogLevel } from '../../src/utils/logger';
 import type { AnalysisResult, PackageJson } from '../../src/types';
 
 const roots: string[] = [];
@@ -64,7 +63,6 @@ function requestPath(request: Parameters<typeof fetch>[0]): string {
 afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
   clearPackageJsonCache();
-  resetGlobalLogLevel();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -83,6 +81,20 @@ describe('diagnostics and deterministic offline operation', () => {
     if (withAlias) pkg(root, 'vue2', { name: 'vue', version: '2.7.16' });
     return { root, legacy };
   }
+
+  it.each([false, true])('isolates resolver debug logging (concurrent=%s)', async (concurrent) => {
+    const verbose = { ...baseOptions(vueProject().root), offline: true, debug: true };
+    const quiet = { ...baseOptions(vueProject().root), offline: true, debug: false };
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+
+    const first = createResolver(verbose);
+    if (!concurrent) await first;
+    await Promise.all([first, createResolver(quiet)]);
+
+    expect(
+      debug.mock.calls.filter(([, message]) => message === 'Starting dependency analysis...'),
+    ).toHaveLength(1);
+  });
 
   it('runs offline without network, installation, or manifest/lockfile changes', async () => {
     const { root, legacy } = vueProject();

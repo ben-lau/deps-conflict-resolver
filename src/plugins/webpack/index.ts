@@ -6,11 +6,9 @@ import {
   getResolverBuild,
 } from '../../core/resolver';
 import type { VerifyPeerProvider } from '../../core/installed-peer-providers';
-import { createLogger, LogLevel } from '../../utils/logger';
+import { createLogger, type Logger } from '../../utils/logger';
 import { isPathLikeRequest, isWebpackInternalRequest } from '../../utils/module-request';
 import { join } from 'node:path';
-
-const logger = createLogger('webpack-plugin');
 
 /**
  * Webpack 插件名称
@@ -74,6 +72,7 @@ function moduleRequests(module: NormalModule): string[] {
  */
 export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance {
   private config: PluginConfig;
+  private readonly logger: Logger;
   private resolver: DepsConflictResolver | null = null;
   private analysisResult: AnalysisResult | null = null;
   private initPromise: Promise<void> | null = null;
@@ -86,10 +85,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
   constructor(config: PluginConfig) {
     assertSupportedOptions(config);
     this.config = config;
-
-    if (config.debug) {
-      logger.setLevel(LogLevel.ALL);
-    }
+    this.logger = createLogger('webpack-plugin', config.debug === true);
   }
 
   /**
@@ -115,7 +111,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
 
     try {
       if (!this.resolver) {
-        logger.debug('Initializing dependencies resolver...');
+        this.logger.debug('Initializing dependencies resolver...');
 
         const { hooks, ...resolverOptions } = this.config;
         this.resolver = new DepsConflictResolver(resolverOptions, hooks);
@@ -124,7 +120,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
     } catch (error) {
       this.analysisResult = null;
       this.initialized = false;
-      logger.error('Error initializing dependencies resolver:', error);
+      this.logger.error('Error initializing dependencies resolver:', error);
       if (this.config.strict) return Promise.reject(error);
       return Promise.resolve();
     }
@@ -162,10 +158,10 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
         ]);
 
         if (this.analysisResult && this.analysisResult.aliasMappings.length > 0) {
-          logger.debug(`Planned ${this.analysisResult.aliasMappings.length} alias mappings`);
+          this.logger.debug(`Planned ${this.analysisResult.aliasMappings.length} alias mappings`);
 
           if (this.config.debug) {
-            logger.debug(
+            this.logger.debug(
               'Alias mappings:',
               this.analysisResult.aliasMappings.map((m) => ({
                 original: m.originalName,
@@ -176,7 +172,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
             );
           }
         } else {
-          logger.debug('No alias mappings planned');
+          this.logger.debug('No alias mappings planned');
         }
 
         this.initialized = true;
@@ -190,7 +186,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
         this.initialized = false;
         this.aliasVersions = new Map();
         this.targets = new Set();
-        logger.error('Error initializing dependencies resolver:', error);
+        this.logger.error('Error initializing dependencies resolver:', error);
         if (this.config.strict) throw error;
       })
       .finally(() => {
@@ -235,7 +231,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
     }
 
     if (this.config.debug) {
-      logger.debug(`Redirecting ${request} -> ${resolvedModule} (importer: ${importer})`);
+      this.logger.debug(`Redirecting ${request} -> ${resolvedModule} (importer: ${importer})`);
     }
 
     // 直接使用解析后的模块名（别名包名），而不是转换为文件系统路径
@@ -292,7 +288,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       ...this.config,
       projectRoot: this.config.projectRoot ?? compiler.context,
     };
-    logger.debug('Applying DepsConflictResolverWebpackPlugin...');
+    this.logger.debug('Applying DepsConflictResolverWebpackPlugin...');
 
     let runPrepared = false;
     // Webpack creates a factory for each compilation, including child compilers.
@@ -392,7 +388,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
         });
       }
       const fail = (error: unknown, callback: ResolveCallback) => {
-        logger.error('Error during module resolution:', error);
+        this.logger.error('Error during module resolution:', error);
         callback(this.config.strict ? (error as Error) : undefined);
       };
       const finish = (resolveData: ResolveData, callback: ResolveCallback) => {
@@ -440,7 +436,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
 
       const activeCount = this.resolver?.getAliasPathMappings().length ?? 0;
       if (activeCount > 0) {
-        logger.info(`Activated ${activeCount} alias mappings`);
+        this.logger.info(`Activated ${activeCount} alias mappings`);
       }
     });
   }
@@ -477,7 +473,7 @@ export class DepsConflictResolverWebpackPlugin implements WebpackPluginInstance 
       }
       return aliases;
     } catch (error) {
-      logger.error('Error reading alias configuration:', error);
+      this.logger.error('Error reading alias configuration:', error);
       return {};
     }
   }

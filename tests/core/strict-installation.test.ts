@@ -7,7 +7,6 @@ import { ResolutionError } from '../../src/core/resolution-error';
 import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import { clearPackageJsonCache } from '../../src/utils/fs';
-import { resetGlobalLogLevel } from '../../src/utils/logger';
 import type { AnalysisResult, PackageJson } from '../../src/types';
 
 const roots: string[] = [];
@@ -65,7 +64,6 @@ afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
   vi.restoreAllMocks();
   clearPackageJsonCache();
-  resetGlobalLogLevel();
 });
 
 describe('strict peer validation across installation', () => {
