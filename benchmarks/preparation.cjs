@@ -21,10 +21,17 @@ function pkg(directory, manifest) {
   return importer;
 }
 
-function appFixture(conflict) {
-  const app = path.join(root, conflict ? 'with-alias' : 'without-conflicts');
+function linkPackage(packageDirectory, slot) {
+  const directory = path.dirname(slot);
+  fs.mkdirSync(directory, { recursive: true });
+  const target =
+    process.platform === 'win32' ? packageDirectory : path.relative(directory, packageDirectory);
+  fs.symlinkSync(target, slot, 'junction');
+}
+
+function appFixture(directory, { conflict = false, isolated = false } = {}) {
+  const app = path.join(root, directory);
   const modules = path.join(app, 'node_modules');
-  const entry = path.join(modules, 'entry');
   const runtimeVersion = '3.0.0';
   pkg(app, {
     name: 'app',
@@ -34,28 +41,44 @@ function appFixture(conflict) {
       ...(conflict && { compat: 'npm:runtime@2.1.0' }),
     },
   });
-  pkg(path.join(modules, 'runtime'), { name: 'runtime', version: runtimeVersion });
+  const runtime = path.join(modules, 'runtime');
+  pkg(runtime, { name: 'runtime', version: runtimeVersion });
   if (conflict) pkg(path.join(modules, 'compat'), { name: 'runtime', version: '2.1.0' });
   const names = Array.from({ length: 800 }, (_, index) => 'child-' + index);
   const shared = Array.from({ length: 10 }, (_, index) => '@shared/pkg-' + index);
-  for (const name of shared) pkg(path.join(modules, name), { name });
+  const storePackage = (name) =>
+    path.join(modules, '.pnpm', name.replace('/', '+') + '@1.0.0', 'node_modules', name);
+  const sharedPaths = new Map(
+    shared.map((name) => [name, isolated ? storePackage(name) : path.join(modules, name)]),
+  );
+  for (const [name, actual] of sharedPaths) pkg(actual, { name });
+  const entry = isolated ? storePackage('entry') : path.join(modules, 'entry');
   const importer = pkg(entry, {
     name: 'entry',
     dependencies: Object.fromEntries(names.map((name) => [name, '1.0.0'])),
     peerDependencies: { runtime: conflict ? '^2' : '^3' },
   });
+  if (isolated) {
+    linkPackage(entry, path.join(modules, 'entry'));
+    linkPackage(runtime, path.join(path.dirname(entry), 'runtime'));
+  }
   for (const [index, name] of names.entries()) {
-    const slot = path.join(modules, name);
-    const actual = index < 600 ? path.join(modules, '.store', name, 'node_modules', name) : slot;
+    const slot = path.join(isolated ? path.dirname(entry) : modules, name);
+    let actual = slot;
+    if (isolated) actual = storePackage(name);
+    else if (index < 600) actual = path.join(modules, '.store', name, 'node_modules', name);
+    const dependencies = [shared[index % 5], shared[(index % 5) + 5]];
     pkg(actual, {
       name,
-      dependencies: {
-        [shared[index % 5]]: '1.0.0',
-        [shared[(index % 5) + 5]]: '1.0.0',
-      },
+      dependencies: Object.fromEntries(dependencies.map((dependency) => [dependency, '1.0.0'])),
       optionalDependencies: { ['@shared/missing-' + (index % 12)]: '1.0.0' },
     });
-    if (actual !== slot) fs.symlinkSync(actual, slot, 'junction');
+    if (actual !== slot) linkPackage(actual, slot);
+    if (isolated) {
+      for (const dependency of dependencies) {
+        linkPackage(sharedPaths.get(dependency), path.join(path.dirname(actual), dependency));
+      }
+    }
   }
   return { app, importer };
 }
@@ -120,12 +143,14 @@ async function main() {
     outfile: entry,
   });
   const { createResolver, DepsConflictResolver, getResolverBuild } = require(entry);
-  const clear = appFixture(false);
-  const aliased = appFixture(true);
+  const clear = appFixture('without-conflicts');
+  const aliased = appFixture('with-alias', { conflict: true });
+  const isolated = appFixture('with-isolated-links', { conflict: true, isolated: true });
   const workspace = workspaceFixture();
   const results = {
     noConflict: [],
     installedAlias: [],
+    isolatedAlias: [],
     watchStart: [],
     watchSource: [],
     watchDependency: [],
@@ -146,12 +171,13 @@ async function main() {
   };
 
   for (let index = 0; index < (check ? 1 : 7); index++) {
-    for (const [key, { app, importer }, target] of [
-      ['noConflict', clear, null],
-      ['installedAlias', aliased, 'compat'],
+    for (const [key, { app, importer }, target, packageManager] of [
+      ['noConflict', clear, null, 'npm'],
+      ['installedAlias', aliased, 'compat', 'npm'],
+      ['isolatedAlias', isolated, 'compat', 'pnpm'],
     ]) {
       const start = performance.now();
-      const resolver = await createResolver(options(app, false));
+      const resolver = await createResolver({ ...options(app, false), packageManager });
       record(key, start, resolver);
       assert.equal(resolver.resolveModule('runtime', importer), target);
       assert.equal(resolver.resolveModule('runtime', path.join(app, 'index.cjs')), null);
