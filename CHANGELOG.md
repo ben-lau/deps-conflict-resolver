@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.4](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.3...v1.7.4) (2027-03-29)
+
+
+### Performance
+
+* **vite:** reuse observed paths for provider watches ([7720703](https://github.com/ben-lau/deps-conflict-resolver/commit/7720703842a925d3b09c30f4d15f7d2ade7fa080))
+
 ## [1.7.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.2...v1.7.3) (2027-03-27)
 
 
