@@ -353,12 +353,10 @@ function validateSharedContexts(
     const positivePaths = new Set(mapping.importerPaths);
     const prunedPaths = new Set(mapping.excludedImporterPaths ?? []);
     const isRootExcluded = (name: string, manifestName: string | undefined, packagePath: string) =>
-      excludedForPeer.some(
-        (excluded) =>
-          excluded === name ||
-          (manifestName !== undefined && excluded === manifestName) ||
-          packagePath.replace(/\\/g, '/').includes('/node_modules/' + excluded + '/'),
-      );
+      hasExclusions &&
+      (excludedForPeer.includes(name) ||
+        (manifestName !== undefined && excludedForPeer.includes(manifestName)) ||
+        validation.getMatcher()(peer, packagePath).reason === 'excluded');
     if (
       aliasProvider &&
       candidateRoots.every(

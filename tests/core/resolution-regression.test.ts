@@ -3005,6 +3005,43 @@ describe('resolution correctness with installed packages', () => {
     );
   });
 
+  it('warns about shared peer contexts when a physical slot is excluded under another request name', async () => {
+    const root = project({
+      dependencies: {
+        vue: '3.5.0',
+        vue2: 'npm:vue@2.7.16',
+        camera: 'file:node_modules/camera-slot',
+        legacy: '1.0.0',
+      },
+    });
+    const consumer = { dependencies: { shared: '1.0.0' }, peerDependencies: { vue: '^2' } };
+    pkg(root, 'legacy', consumer);
+    pkg(root, 'vue', { version: '3.5.0' });
+    pkg(root, 'vue2', { name: 'vue', version: '2.7.16' });
+    const shared = pkg(root, 'shared', { peerDependencies: { vue: '^2' } });
+    const slot = pkg(root, 'camera-slot', { ...consumer, name: 'legacy-camera' });
+    pkg(slot, 'vue', { version: '2.6.14' });
+    const linked = join(root, 'node_modules/camera');
+    symlinkSync(slot, linked, 'junction');
+
+    const resolver = await createResolver({
+      ...baseOptions(root, ['camera', 'legacy']),
+      offline: true,
+      strict: true,
+      excludeRedirects: { vue: ['camera-slot'] },
+    });
+
+    expect(resolver.explainResolution('vue', join(linked, 'index.js')).reason).toBe('excluded');
+    expect(resolver.getDiagnostics()).toContainEqual(
+      expect.objectContaining({
+        code: 'SHARED_PEER_CONTEXT',
+        packageName: 'vue',
+        importerPaths: [shared],
+        requestedBy: expect.arrayContaining(['camera', 'legacy']),
+      }),
+    );
+  });
+
   it('prunes incompatible nested instances of another conflict package so they do not inherit ancestor aliases', async () => {
     const root = project({
       dependencies: {
