@@ -12,9 +12,19 @@ export function isVirtualModuleRequest(request: string): boolean {
 
 export function requestPackageName(request: string): string {
   if (isPathLikeRequest(request) || isVirtualModuleRequest(request)) return '';
-  const base = request.split(/[?#]/, 1)[0] ?? '';
-  const parts = base.split('/');
-  return base.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? '');
+  const query = request.indexOf('?');
+  let end = query === -1 ? request.length : query;
+  const hash = request.indexOf('#');
+  if (hash !== -1 && hash < end) end = hash;
+
+  let slash = request.indexOf('/');
+  if (request.startsWith('@')) {
+    const nameStart = slash + 1;
+    if (slash <= 1 || nameStart >= end) return '';
+    slash = request.indexOf('/', nameStart);
+    if (slash === nameStart) return '';
+  }
+  return request.slice(0, slash !== -1 && slash < end ? slash : end);
 }
 
 /**
