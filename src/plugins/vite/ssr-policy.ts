@@ -1,6 +1,6 @@
 import { createFilter, mergeConfig } from 'vite';
 import type { ResolvedConfig, SSROptions } from 'vite';
-import { getAdditionalAliasRequests } from '../../core/dependency-analyzer';
+import { getAdditionalAliasRequests } from '../../core/scope-projection';
 import type { AliasMapping, ResolvedOptions } from '../../types';
 
 interface SsrSettings extends Pick<SSROptions, 'external' | 'noExternal'> {

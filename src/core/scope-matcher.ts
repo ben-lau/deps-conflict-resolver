@@ -2,6 +2,12 @@ import { posix } from 'node:path';
 import type { ResolutionExplanation, ResolvedOptions } from '../types';
 import type { PlannedAliasMapping } from './planning-types';
 
+export type AliasScope = Pick<
+  PlannedAliasMapping,
+  'aliasName' | 'originalName' | 'importerPaths' | 'excludedImporterPaths'
+>;
+export type ScopeOptions = Pick<ResolvedOptions, 'includeRedirects' | 'excludeRedirects'>;
+
 interface PackageInstance {
   name: string;
   path: string;
@@ -59,8 +65,8 @@ export class ScopeMatcher {
   private readonly rulesMap = new Map<string, RuleIndex>();
 
   constructor(
-    mappings: readonly PlannedAliasMapping[],
-    options: Pick<ResolvedOptions, 'includeRedirects' | 'excludeRedirects'>,
+    mappings: readonly AliasScope[],
+    options: ScopeOptions,
     expandScope: (path: string) => PackageScope[],
   ) {
     for (const mapping of mappings) {

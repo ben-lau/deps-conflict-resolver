@@ -7,17 +7,7 @@ import { matchesProvider, resolveDependencyRequirement } from '../utils/version-
 import type { WorkspaceDetector } from './workspace-detector';
 import type { RegistryClient } from './registry-client';
 import { createDirectoryScopeMatcher } from './scope-paths';
-import type {
-  PhysicalPeerConflict,
-  PhysicalPeerRequest,
-  PlannedAliasMapping,
-} from './planning-types';
-
-export interface PlannedAlias {
-  mapping: PlannedAliasMapping;
-  consumers: readonly PhysicalPeerRequest[];
-  inheritedMismatches?: readonly string[];
-}
+import type { PhysicalPeerConflict, PlannedAlias, PlannedAliasMapping } from './planning-types';
 
 interface ConsumerPeerContext {
   consumer: string;

@@ -663,6 +663,88 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
     },
   );
 
+  it('selects the compatible provider for a shared nested importer and keeps runtime self references', async () => {
+    const app = realpathSync(mkdtempSync(join(tmpdir(), 'deps-shared-nested-importer-')));
+    roots.push(app);
+    json(app, {
+      name: 'app',
+      dependencies: {
+        legacy: '1.0.0',
+        recent: '1.0.0',
+        vue: '3.5.0',
+        vue26: 'npm:vue@2.6.14',
+        vue27: 'npm:vue@2.7.16',
+      },
+    });
+    const modules = join(app, 'node_modules');
+    for (const [name, version] of [
+      ['vue', '3.5.0'],
+      ['vue26', '2.6.14'],
+      ['vue27', '2.7.16'],
+    ] as const) {
+      const directory = join(modules, name);
+      json(directory, {
+        name: 'vue',
+        version,
+        type: 'module',
+        exports: { '.': './index.js', './identity': './identity.js' },
+      });
+      writeFileSync(join(directory, 'index.js'), 'export { token } from "vue/identity";');
+      writeFileSync(
+        join(directory, 'identity.js'),
+        `export const token = { version: '${version}' };`,
+      );
+    }
+    for (const [name, range] of [
+      ['legacy', '~2.6.0'],
+      ['recent', '~2.7.0'],
+    ] as const) {
+      const directory = join(modules, name);
+      json(directory, {
+        name,
+        version: '1.0.0',
+        type: 'module',
+        dependencies: { child: '1.0.0' },
+        peerDependencies: { vue: range },
+      });
+      writeFileSync(
+        join(directory, 'index.js'),
+        'export { token } from "vue"; export { token as childToken } from "child";',
+      );
+    }
+    const child = join(modules, 'legacy/node_modules/child');
+    json(child, {
+      name: 'child',
+      version: '1.0.0',
+      type: 'module',
+      peerDependencies: { vue: '~2.7.0' },
+    });
+    writeFileSync(join(child, 'index.js'), 'export { token } from "vue/identity";');
+    symlinkSync(child, join(modules, 'child'), 'junction');
+    writeFileSync(
+      join(app, 'entry.mjs'),
+      [
+        'import { token as host } from "vue";',
+        'import { token as alias26 } from "vue26/identity";',
+        'import { token as alias27 } from "vue27/identity";',
+        'import { token as legacy, childToken } from "legacy";',
+        'import { token as recent, childToken as secondChildToken } from "recent";',
+        'export const version = {',
+        '  versions: [host.version, legacy.version, recent.version, childToken.version],',
+        '  isolated: host !== legacy && host !== recent && legacy !== recent,',
+        '  sameInstances: legacy === alias26 && recent === alias27 && childToken === alias27 && secondChildToken === childToken,',
+        '};',
+      ].join('\n'),
+    );
+    writeFileSync(join(app, 'entry.cjs'), 'module.exports = require("./entry.mjs").version;');
+
+    expect(await bundle(app, tool, { dependencies: ['legacy', 'recent'] })).toEqual({
+      versions: ['3.5.0', '2.6.14', '2.7.16', '2.7.16'],
+      isolated: true,
+      sameInstances: true,
+    });
+  });
+
   it('bundles a broad-peer package and its full physical subtree via peerOverrides', async () => {
     const app = realpathSync(mkdtempSync(join(tmpdir(), 'deps-peer-override-')));
     roots.push(app);
