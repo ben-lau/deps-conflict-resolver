@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.6.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.2...v1.6.0) (2027-01-31)
+
+
+### Features
+
+* **core:** share resolver options through CLI config modules ([56dc3c4](https://github.com/ben-lau/deps-conflict-resolver/commit/56dc3c4536639bbfc41c6312d4a04ce5c093cf91))
+
+
+### Bug Fixes
+
+* **core:** honor workspace roots and registry settings ([3f83769](https://github.com/ben-lau/deps-conflict-resolver/commit/3f83769e89b3e76b4ae86e0e1f8e1551535b1bc2))
+* **core:** keep dependency preparation ordered ([e011994](https://github.com/ben-lau/deps-conflict-resolver/commit/e0119940cfddbfe2f65753005459c9c6d0c51dbd))
+* **core:** select aliases against effective peer providers ([0a0d92c](https://github.com/ben-lau/deps-conflict-resolver/commit/0a0d92cafd492b70f9aaa528e475ed20a4cef101))
+* **core:** validate peers against installed package contexts ([fb937ea](https://github.com/ben-lau/deps-conflict-resolver/commit/fb937ea746d280419dc881ff56da3adaef436b98))
+* **vite:** preserve scoped resolution across build and optimization ([7f23ac7](https://github.com/ben-lau/deps-conflict-resolver/commit/7f23ac71ea30dc9fa6260b3af9e19d95ae11efd5))
+* **webpack:** tolerate compilers without cache hooks ([a32e74c](https://github.com/ben-lau/deps-conflict-resolver/commit/a32e74cba5c09d7df8edf2e21ca2e69c4a39ac17))
+
+
+### Performance
+
+* **core:** share resolution for verified sibling importers ([c4c863c](https://github.com/ben-lau/deps-conflict-resolver/commit/c4c863cfbcf2ebcebf24423332a488fb0b79cd7c))
+* **vite:** filter unrelated resolver requests ([ca9e893](https://github.com/ben-lau/deps-conflict-resolver/commit/ca9e8938d50a11f78161ab0d1fe40181cc5b0d40))
+
 ## [1.5.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.5.1...v1.5.2) (2027-01-20)
 
 
