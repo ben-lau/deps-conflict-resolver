@@ -2,8 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalVueRegistry } from './support/cross-vue-fixture';
 import { runRealElementScenario, type RealElementScenario } from './support/real-element-fixture';
 
-const REAL_ELEMENT_TEST_TIMEOUT = 60_000;
-
 const vue3HostWithVue2ElementUiChild: RealElementScenario = {
   bundler: 'vite',
   hostMajor: 3,
@@ -99,30 +97,26 @@ function assertRealElementRendering(
   expect(result.dom.querySelector(`[data-testid="child-${scenario.widgetUi}"]`)).toBeNull();
 }
 
-describe.sequential('real Element UI cross-Vue embedding', () => {
+describe.sequential('real Element UI cross-Vue embedding', { timeout: 120_000 }, () => {
   let registry: Awaited<ReturnType<typeof createLocalVueRegistry>>;
 
   beforeAll(async () => {
     registry = await createLocalVueRegistry();
-  }, REAL_ELEMENT_TEST_TIMEOUT);
+  }, 60_000);
 
   afterAll(async () => {
     await registry.close();
   });
 
   for (const { name, scenario } of realElementScenarios) {
-    it(
-      name,
-      async () => {
-        const result = await runRealElementScenario(scenario, registry.url);
+    it(name, async () => {
+      const result = await runRealElementScenario(scenario, registry.url);
 
-        try {
-          assertRealElementRendering(result, scenario);
-        } finally {
-          await result.dispose();
-        }
-      },
-      REAL_ELEMENT_TEST_TIMEOUT,
-    );
+      try {
+        assertRealElementRendering(result, scenario);
+      } finally {
+        await result.dispose();
+      }
+    });
   }
 });

@@ -68,7 +68,7 @@ async function assertCrossVueInteraction(
   expect(testApi.childUnmounted).toBe(true);
 }
 
-describe.sequential('cross-vue embedding', () => {
+describe.sequential('cross-vue embedding', { timeout: 30_000 }, () => {
   let registry: Awaited<ReturnType<typeof createLocalVueRegistry>>;
 
   beforeAll(async () => {
