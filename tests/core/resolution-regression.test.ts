@@ -748,6 +748,7 @@ describe('diagnostics and deterministic offline operation', () => {
 
   it.each([
     { target: '@_scope/pkg', occupied: [], aliasName: 'aliased-_scope-pkg2' },
+    { target: '@-scope/pkg', occupied: [], aliasName: 'aliased--scope-pkg2' },
     {
       target: '@.scope/pkg',
       occupied: ['aliased-.scope-pkg2'],
