@@ -90,6 +90,22 @@ jobs:
           files: coverage/lcov.info
           fail_ci_if_error: false
 
+  # Linux runs these cases in the full unit-test matrix.
+  path-identity:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: '.node-version'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec vitest run tests/utils/canonical-path.test.ts
+
   vite-compat:
     needs: build
     runs-on: ubuntu-latest
@@ -138,7 +154,7 @@ jobs:
 
   checks:
     name: CI checks
-    needs: [build, lint, typecheck, unit-test, vite-compat, quality]
+    needs: [build, lint, typecheck, unit-test, path-identity, vite-compat, quality]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
