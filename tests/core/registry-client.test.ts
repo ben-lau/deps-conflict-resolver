@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NpmRegistryClient } from '../../src/core/registry-client';
 import { DEFAULT_NPM_REGISTRY, DEFAULT_NPM_REGISTRY_TIMEOUT_MS } from '../../src/constants';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -84,6 +84,184 @@ describe('NpmRegistryClient', () => {
       ).toBe(true);
       expect(requests.slice(0, 2).every(([, options]) => options.redirect === 'error')).toBe(true);
       expect(headers.slice(2).some((header) => header.has('Authorization'))).toBe(false);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('uses modern Yarn scope registries and authenticates only the selected endpoint', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-scoped-registry-'));
+    try {
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('YARN_RC_FILENAME', undefined);
+      vi.stubEnv('YARN_NPM_REGISTRY_SERVER', undefined);
+      vi.stubEnv('YARN_NPM_AUTH_TOKEN', undefined);
+      vi.stubEnv('DCR_YARN_REGISTRY_TOKEN', 'scope-token');
+      writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@4.5.1"}');
+      writeFileSync(join(root, '.npmrc'), '@team:registry=https://ignored.test\n');
+      writeFileSync(
+        join(root, '.yarnrc.yml'),
+        [
+          'npmRegistryServer: https://registry.test/global/',
+          'npmAuthToken: global-token',
+          'npmAlwaysAuth: true',
+          'npmScopes:',
+          '  team:',
+          '    npmRegistryServer: https://registry.test/team/',
+          '    npmAuthToken: ${DCR_YARN_REGISTRY_TOKEN:-fallback}',
+          '  private:',
+          '    npmRegistryServer: https://registry.test/private/',
+          '  sibling:',
+          '    npmRegistryServer: https://registry.test/team-sibling/',
+          'npmRegistries:',
+          '  "https://registry.test/private/":',
+          '    npmAuthIdent: "user:fixture"',
+          '  "//registry.test/private":',
+          '    npmAuthToken: lower-priority-token',
+        ].join('\n'),
+      );
+      mockFetch.mockImplementation(async (url: string) =>
+        Response.json(
+          url.endsWith('/1.0.0')
+            ? { name: '@team/runtime', version: '1.0.0' }
+            : { versions: { '1.0.0': {} } },
+        ),
+      );
+      const options = { projectRoot: root, packageManager: 'yarn' as const };
+      const yarn = new NpmRegistryClient(undefined, options);
+      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      await yarn.fetchPackageManifest('@team/runtime', '1.0.0', DEFAULT_NPM_REGISTRY);
+      await yarn.fetchAllVersions('@private/runtime', DEFAULT_NPM_REGISTRY);
+      await yarn.fetchAllVersions('@sibling/runtime', DEFAULT_NPM_REGISTRY);
+      await yarn.fetchAllVersions('runtime', DEFAULT_NPM_REGISTRY);
+      const matches = new NpmRegistryClient(undefined, {
+        ...options,
+        registryOverride: 'https://registry.test/team',
+      });
+      await matches.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      const differs = new NpmRegistryClient(undefined, {
+        ...options,
+        registryOverride: 'https://registry.test/team-sibling/',
+      });
+      await differs.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+
+      expect(
+        mockFetch.mock.calls.map(([url, request]) => [
+          url,
+          new Headers(request.headers).get('Authorization'),
+          request.redirect,
+        ]),
+      ).toEqual([
+        ['https://registry.test/team/@team%2Fruntime', 'Bearer scope-token', 'error'],
+        ['https://registry.test/team/@team%2Fruntime/1.0.0', 'Bearer scope-token', 'error'],
+        [
+          'https://registry.test/private/@private%2Fruntime',
+          'Basic ' + Buffer.from('user:fixture').toString('base64'),
+          'error',
+        ],
+        ['https://registry.test/team-sibling/@sibling%2Fruntime', null, undefined],
+        ['https://registry.test/global/runtime', 'Bearer global-token', 'error'],
+        ['https://registry.test/team/@team%2Fruntime', 'Bearer scope-token', 'error'],
+        ['https://registry.test/team-sibling/@team%2Fruntime', null, undefined],
+      ]);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('does not carry inherited Yarn credentials to a different registry path', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-rc-hierarchy-'));
+    try {
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('YARN_RC_FILENAME', '.registry.yml');
+      vi.stubEnv('YARN_NPM_REGISTRY_SERVER', undefined);
+      vi.stubEnv('YARN_NPM_AUTH_TOKEN', undefined);
+      const child = join(root, 'workspace');
+      mkdirSync(child);
+      writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@4.5.1"}');
+      writeFileSync(
+        join(root, '.registry.yml'),
+        [
+          'npmScopes:',
+          '  team:',
+          '    npmRegistryServer: https://registry.test/team/',
+          '    npmAuthToken: parent-token',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(child, '.registry.yml'),
+        [
+          'npmScopes:',
+          '  team:',
+          '    npmRegistryServer: https://registry.test/team-new/',
+          'npmRegistries:',
+          '  "//registry.test/team-new":',
+          '    npmAuthToken: target-token',
+        ].join('\n'),
+      );
+      mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
+      const yarn = new NpmRegistryClient(undefined, { projectRoot: child, packageManager: 'yarn' });
+      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://registry.test/team-new/@team%2Fruntime',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer target-token' }),
+          redirect: 'error',
+        }),
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('keeps Yarn Classic routing when a legacy project has a modern Yarn config file', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-classic-rc-'));
+    try {
+      vi.stubEnv('HOME', root);
+      writeFileSync(join(root, 'package.json'), '{"packageManager":"yarn@1.22.22"}');
+      writeFileSync(
+        join(root, '.yarnrc.yml'),
+        'npmScopes:\n  team:\n    npmRegistryServer: https://modern.test',
+      );
+      writeFileSync(
+        join(root, '.npmrc'),
+        '@team:registry=https://classic.test\n//classic.test/:_authToken=classic-token\n',
+      );
+      mockFetch.mockResolvedValue(Response.json({ versions: { '1.0.0': {} } }));
+      const yarn = new NpmRegistryClient(undefined, { projectRoot: root, packageManager: 'yarn' });
+      await yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://classic.test/@team%2Fruntime',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer classic-token' }),
+          redirect: 'error',
+        }),
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('rejects a missing Yarn scope credential without querying another registry', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'deps-yarn-missing-token-'));
+    try {
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('YARN_RC_FILENAME', undefined);
+      vi.stubEnv('DCR_YARN_REQUIRED_TOKEN', undefined);
+      writeFileSync(
+        join(root, '.yarnrc.yml'),
+        [
+          'npmScopes:',
+          '  team:',
+          '    npmRegistryServer: https://registry.test/team/',
+          '    npmAuthToken: ${DCR_YARN_REQUIRED_TOKEN}',
+        ].join('\n'),
+      );
+      const yarn = new NpmRegistryClient(undefined, { projectRoot: root, packageManager: 'yarn' });
+      await expect(yarn.fetchAllVersions('@team/runtime', DEFAULT_NPM_REGISTRY)).rejects.toThrow(
+        'Missing environment variable DCR_YARN_REQUIRED_TOKEN',
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

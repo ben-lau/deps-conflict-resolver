@@ -1,11 +1,10 @@
 import { join } from 'path';
 import { createLogger } from '../utils/logger';
 import { fileExists, iterateParentDirs, readPackageJsonCached } from '../utils/fs';
-import { observedReadTextAsync } from '../utils/dependency-inputs';
 import { DEFAULT_NPM_REGISTRY, LOCK_FILE_MAP } from '../constants';
 import type { PackageManagerType, PackageManagerDetectionResult } from '../types/index';
-import { parse as parseYaml } from 'yaml';
 import { npmrcFiles, readNpmrcSettings } from './npmrc-settings';
+import { loadYarnRegistrySettings } from './yarnrc-settings';
 
 const logger = createLogger('environment-detector');
 
@@ -108,6 +107,17 @@ export class EnvironmentDetector {
    */
   private async detectRegistry(packageManager: PackageManagerType): Promise<string> {
     const defaultRegistry = DEFAULT_NPM_REGISTRY;
+    if (packageManager === 'yarn') {
+      try {
+        const yarn = await loadYarnRegistrySettings(this.projectRoot);
+        if (yarn) return yarn.defaultRegistry;
+      } catch {
+        // Keep local-only preparation usable. The metadata client checks the
+        // Yarn configuration again before making any network request.
+        return defaultRegistry;
+      }
+    }
+
     const fromEnvironment = [
       packageManager === 'yarn' ? process.env.YARN_NPM_REGISTRY_SERVER : undefined,
       process.env.npm_config_registry,
@@ -116,18 +126,6 @@ export class EnvironmentDetector {
       .find((value) => value?.trim())
       ?.trim();
     if (fromEnvironment) return fromEnvironment;
-
-    if (packageManager === 'yarn') {
-      for (const dir of iterateParentDirs(this.projectRoot)) {
-        const yarnrc = join(dir, '.yarnrc.yml');
-        if (!fileExists(yarnrc)) continue;
-        const registry = await this.parseRegistryFromYarnrc(yarnrc);
-        if (registry) {
-          logger.debug(`Detected registry from .yarnrc.yml: ${registry} (at ${dir})`);
-          return registry;
-        }
-      }
-    }
 
     for (const file of npmrcFiles(this.projectRoot, packageManager)) {
       const registry = (await readNpmrcSettings(file)).get('registry');
@@ -139,22 +137,6 @@ export class EnvironmentDetector {
 
     logger.debug(`Using default registry: ${defaultRegistry}`);
     return defaultRegistry;
-  }
-
-  /**
-   * 从 .yarnrc.yml 文件解析 registry
-   */
-  private async parseRegistryFromYarnrc(filePath: string): Promise<string | null> {
-    try {
-      const content = await observedReadTextAsync(filePath);
-      const config = parseYaml(content) as { npmRegistryServer?: unknown } | null;
-      const registry = config?.npmRegistryServer;
-      if (typeof registry === 'string') return registry.trim() || null;
-    } catch {
-      // 忽略读取错误
-    }
-
-    return null;
   }
 }
 
