@@ -15,12 +15,13 @@ import {
 import { createLogger } from '../utils/logger';
 import { findInvalidPeerOverrideKeys, type EffectivePeerEntry } from '../utils/peer-overrides';
 import type { PreparationMetrics } from '../utils/preparation-metrics';
-import { isValidRange, isValidVersion, rangesIntersect, satisfies } from '../utils/semver';
+import { isValidRange, isValidVersion, rangesIntersect } from '../utils/semver';
 import {
   getRuntimeDependencySpec,
   matchesProvider,
   parseNpmAlias,
   resolveDependencyRequirement,
+  type DependencyRequirement,
 } from '../utils/version-spec';
 import { planAliasVersions } from './alias-version-planner';
 import { captureNameProjection } from './analysis-projection';
@@ -43,6 +44,7 @@ import type {
   PhysicalPeerRequest,
   PlannedAliasMapping,
   PlannedAnalysisResult,
+  ResolvedPeerRequest,
 } from './planning-types';
 import { NpmRegistryClient, type RegistryClient } from './registry-client';
 import { findClosedPeerProvider } from './scope-projection';
@@ -317,22 +319,23 @@ function analyzeEntryPeerConflicts({
     const mainVersion = hostPeer?.version?.length ? hostPeer.version : null;
     const isInstalled = mainVersion !== null;
 
-    let conflictingRanges: PhysicalPeerRequest[] = [];
+    let conflictingRanges: ResolvedPeerRequest[] = [];
     const undeclaredRequests: NonNullable<ResolverDiagnostic['peerRequests']> = [];
-    const rangesByImporter = new Map<string, Set<string>>();
+    const requirementsByImporter = new Map<string, DependencyRequirement[]>();
 
     for (const entry of entries) {
       const { request } = entry;
-      const { name: expectedName, range: resolvedRange } = resolveDependencyRequirement(
+      const requirement = resolveDependencyRequirement(
         packageName,
         request.requiredRange,
         workspace,
         request.packagePath,
       );
+      const { name: expectedName, range: resolvedRange } = requirement;
       if (mainVersion) {
-        const ranges = rangesByImporter.get(request.packagePath) ?? new Set<string>();
-        ranges.add(resolvedRange);
-        rangesByImporter.set(request.packagePath, ranges);
+        const requirements = requirementsByImporter.get(request.packagePath) ?? [];
+        requirements.push(requirement);
+        requirementsByImporter.set(request.packagePath, requirements);
       }
 
       if (resolvedRange.startsWith('workspace:')) {
@@ -348,7 +351,7 @@ function analyzeEntryPeerConflicts({
         continue;
       }
 
-      if (mainVersion && satisfies(mainVersion, resolvedRange)) continue;
+      if (matchesProvider(hostPeer, expectedName, resolvedRange)) continue;
       if (!isDeclared) {
         const { packagePath: importerPath } = request;
         const requester = request.path.join('>');
@@ -412,7 +415,11 @@ function analyzeEntryPeerConflicts({
           });
         }
       }
-      conflictingRanges.push({ ...request, requiredRange: resolvedRange });
+      conflictingRanges.push({
+        ...request,
+        requiredRange: resolvedRange,
+        targetPackageName: expectedName,
+      });
     }
     if (mainVersion && conflictingRanges.length > 0) {
       conflictingRanges = excludeClosedPeerContexts(
@@ -421,7 +428,7 @@ function analyzeEntryPeerConflicts({
         options,
         packageName,
         conflictingRanges,
-        rangesByImporter,
+        requirementsByImporter,
       );
     }
 
@@ -476,9 +483,9 @@ function excludeClosedPeerContexts(
   workspace: WorkspaceDetector,
   options: ResolvedOptions,
   packageName: string,
-  conflicts: PhysicalPeerRequest[],
-  rangesByImporter: ReadonlyMap<string, ReadonlySet<string>>,
-): PhysicalPeerRequest[] {
+  conflicts: ResolvedPeerRequest[],
+  requirementsByImporter: ReadonlyMap<string, readonly DependencyRequirement[]>,
+): ResolvedPeerRequest[] {
   // Explicit scopes still need an alias. They can include consumers outside
   // the entry's installed subtree or override the natural provider.
   if (
@@ -487,11 +494,18 @@ function excludeClosedPeerContexts(
   )
     return conflicts;
 
-  const providersByRange = new Map<string, string | null>();
+  const providersByTarget = new Map<string, Map<string, string | null>>();
   for (const request of conflicts) {
-    const { requiredRange } = request;
-    const ranges = rangesByImporter.get(request.packagePath);
-    const provider = findClosedPeerProvider(graph, workspace, packageName, request, ranges);
+    const { requiredRange, targetPackageName } = request;
+    let providersByRange = providersByTarget.get(targetPackageName);
+    if (!providersByRange) providersByTarget.set(targetPackageName, (providersByRange = new Map()));
+    const provider = findClosedPeerProvider(
+      graph,
+      workspace,
+      packageName,
+      request,
+      requirementsByImporter.get(request.packagePath) ?? [],
+    );
     const previous = providersByRange.get(requiredRange);
     providersByRange.set(
       requiredRange,
@@ -501,19 +515,25 @@ function excludeClosedPeerContexts(
 
   // Consumers that could share an alias can keep their native resolution
   // only when they already share the same physical provider.
-  const closed = new Set<string>();
-  const contexts = [...providersByRange];
-  for (const [range, provider] of contexts) {
-    if (
-      provider &&
-      contexts.every(
-        ([otherRange, otherProvider]) =>
-          provider === otherProvider || !rangesIntersect(range, otherRange),
+  const closed = new Map<string, Set<string>>();
+  for (const [target, providers] of providersByTarget) {
+    const contexts = [...providers];
+    const ranges = new Set<string>();
+    for (const [range, provider] of contexts) {
+      if (
+        provider &&
+        contexts.every(
+          ([otherRange, otherProvider]) =>
+            provider === otherProvider || !rangesIntersect(range, otherRange),
+        )
       )
-    )
-      closed.add(range);
+        ranges.add(range);
+    }
+    closed.set(target, ranges);
   }
-  return conflicts.filter(({ requiredRange }) => !closed.has(requiredRange));
+  return conflicts.filter(
+    ({ requiredRange, targetPackageName }) => !closed.get(targetPackageName)?.has(requiredRange),
+  );
 }
 
 /**

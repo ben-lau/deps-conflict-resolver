@@ -162,6 +162,7 @@ export function inspectGeneration(
               [...requests.transitive].sort(),
             ]
           : []),
+        ...(mapping.targetPackageName ? [mapping.targetPackageName] : []),
       ];
     })
     .sort((a, b) => String(a[1]).localeCompare(String(b[1])));

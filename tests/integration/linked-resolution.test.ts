@@ -264,6 +264,53 @@ afterEach(() => {
   clearPackageJsonCache();
 });
 
+it.each(['vite', 'webpack'] as const)(
+  'builds an aliased peer from its target package while preserving the host provider in %s',
+  async (tool) => {
+    const app = realpathSync(mkdtempSync(join(tmpdir(), 'deps-aliased-peer-')));
+    roots.push(app);
+    json(app, {
+      name: 'host',
+      dependencies: {
+        legacy: '1.0.0',
+        api: '3.0.0',
+        'api-compat': 'npm:api@2.1.0',
+        'engine-compat': 'npm:engine@2.1.0',
+      },
+    });
+    for (const [slot, name, version, value] of [
+      ['api', 'api', '3.0.0', 'host api'],
+      ['api-compat', 'api', '2.1.0', 'wrong provider'],
+      ['engine-compat', 'engine', '2.1.0', 'legacy engine'],
+    ] as const) {
+      const path = join(app, 'node_modules', slot);
+      json(path, {
+        name,
+        version,
+        type: 'module',
+        exports: { '.': './index.js', './feature': './index.js' },
+      });
+      writeFileSync(join(path, 'index.js'), 'export default ' + JSON.stringify(value) + ';');
+    }
+    const consumer = join(app, 'node_modules/legacy');
+    json(consumer, {
+      name: 'legacy',
+      version: '1.0.0',
+      type: 'module',
+      main: 'index.js',
+      peerDependencies: { api: 'npm:engine@^2' },
+    });
+    writeFileSync(join(consumer, 'index.js'), 'export { default } from "api/feature";');
+    writeFileSync(
+      join(app, 'entry.mjs'),
+      'import host from "api"; import legacy from "legacy"; export const version = [host, legacy];',
+    );
+    writeFileSync(join(app, 'entry.cjs'), 'module.exports = require("./entry.mjs").version;');
+
+    expect(await bundle(app, tool)).toEqual(['host api', 'legacy engine']);
+  },
+);
+
 it('rejects a manifestless directory shadowing a verified workspace alias in webpack', async () => {
   const app = fixture(true, '');
   const workspace = dirname(app);

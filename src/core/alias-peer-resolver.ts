@@ -7,7 +7,12 @@ import { matchesProvider, resolveDependencyRequirement } from '../utils/version-
 import type { WorkspaceDetector } from './workspace-detector';
 import type { RegistryClient } from './registry-client';
 import { createDirectoryScopeMatcher } from './scope-paths';
-import type { PhysicalPeerConflict, PlannedAlias, PlannedAliasMapping } from './planning-types';
+import {
+  aliasTargetName,
+  type PhysicalPeerConflict,
+  type PlannedAlias,
+  type PlannedAliasMapping,
+} from './planning-types';
 
 interface ConsumerPeerContext {
   consumer: string;
@@ -24,6 +29,10 @@ export interface AliasPeerLinks {
   publish(): void;
 }
 
+function mappingKey(request: string, alias: string): string {
+  return request + '\0' + alias;
+}
+
 /** Match the consumer against the same scopes used by the runtime resolver. */
 export function createConsumerPeerLookup(
   plans: readonly PlannedAlias[],
@@ -34,7 +43,9 @@ export function createConsumerPeerLookup(
     conflicts.map(({ packageName, requestedBy }) => [packageName, requestedBy]),
   );
   const mappings = plans.map(({ mapping }) => mapping);
-  const aliases = new Map(mappings.map((mapping) => [mapping.aliasName, mapping]));
+  const aliases = new Map(
+    mappings.map((mapping) => [mappingKey(mapping.originalName, mapping.aliasName), mapping]),
+  );
   let matchDirectory: ReturnType<typeof createDirectoryScopeMatcher> | undefined;
 
   return ({ mapping, consumers }, peerName) => {
@@ -50,7 +61,7 @@ export function createConsumerPeerLookup(
       const peer = matchDirectory(peerName, directory);
       const redirects =
         peer.reason === 'redirected' || peer.reason === 'ambiguous'
-          ? peer.aliases.map((name) => aliases.get(name)!)
+          ? peer.aliases.map((name) => aliases.get(mappingKey(peerName, name))!)
           : [];
       contexts.push({ consumer: owner.path.join('>'), directory, redirects });
     }
@@ -79,29 +90,35 @@ export async function planAliasPeerLinks(
     return readPackageJsonCached(directory);
   };
   const workspaceRoot = workspace.getWorkspaceRoot();
-  const manifests = new Map<PlannedAliasMapping, PackageJson>();
-  const installedPaths = new Map<PlannedAliasMapping, string>();
+  const manifests = new Map<string, PackageJson>();
+  const installedPaths = new Map<string, string>();
   const links: Array<{ provider: PlannedAliasMapping; importer: string; paths: string[] }> = [];
 
-  for (const mapping of mappings) {
-    const installedPath = findPackagePath(mapping.aliasName, options.projectRoot);
+  const plansByAlias = new Map<string, PlannedAlias[]>();
+  for (const plan of plans) {
+    const aliasName = plan.mapping.aliasName;
+    const group = plansByAlias.get(aliasName);
+    if (group) group.push(plan);
+    else plansByAlias.set(aliasName, [plan]);
+  }
+  for (const [aliasName, group] of plansByAlias) {
+    const { mapping } = group[0]!;
+    const targetPackageName = aliasTargetName(mapping);
+    const installedPath = findPackagePath(aliasName, options.projectRoot);
     const installed = installedPath ? readManifest(installedPath) : null;
-    if (
-      installedPath &&
-      matchesProvider(installed, mapping.originalName, mapping.resolvedVersion)
-    ) {
-      manifests.set(mapping, installed);
-      installedPaths.set(mapping, installedPath);
+    if (installedPath && matchesProvider(installed, targetPackageName, mapping.resolvedVersion)) {
+      manifests.set(aliasName, installed);
+      installedPaths.set(aliasName, installedPath);
       continue;
     }
     if (mapping.installSpec && !options.offline && registry.fetchPackageManifest) {
       try {
         const manifest = await registry.fetchPackageManifest(
-          mapping.originalName,
+          targetPackageName,
           mapping.resolvedVersion,
           options.registry,
         );
-        manifests.set(mapping, manifest);
+        manifests.set(aliasName, manifest);
       } catch (error) {
         diagnostics.push({
           code: 'ALIAS_METADATA_UNAVAILABLE',
@@ -110,7 +127,7 @@ export async function planAliasPeerLinks(
           aliases: [mapping.aliasName],
           message:
             'Cannot inspect selected version ' +
-            mapping.originalName +
+            targetPackageName +
             '@' +
             mapping.resolvedVersion +
             ': ' +
@@ -120,23 +137,23 @@ export async function planAliasPeerLinks(
     }
   }
 
-  for (const plan of plans) {
-    const { mapping: importer } = plan;
-    const manifest = manifests.get(importer);
+  for (const [importerName, group] of plansByAlias) {
+    const { mapping: importer } = group[0]!;
+    const manifest = manifests.get(importerName);
     if (!manifest) continue;
     const importerPaths = new Set([
       join(options.projectRoot, 'node_modules', importer.aliasName),
       join(canonicalPath(options.projectRoot), 'node_modules', importer.aliasName),
     ]);
     if (workspaceRoot) importerPaths.add(join(workspaceRoot, 'node_modules', importer.aliasName));
-    const installedPath = installedPaths.get(importer);
+    const installedPath = installedPaths.get(importerName);
     if (installedPath) importerPaths.add(canonicalPath(installedPath));
     // Registry manifests describe peers, but only installation establishes
     // nested providers. Do not reject an install that can supply those peers.
     const pendingInstallation = !installedPath && options.autoInstall && importer.installSpec;
 
     const effectivePeers = getEffectivePeerDependencies(
-      manifest.name ? manifest : { ...manifest, name: importer.originalName },
+      manifest.name ? manifest : { ...manifest, name: aliasTargetName(importer) },
       importer.aliasName,
       options.peerOverrides,
       manifest.version ?? importer.resolvedVersion,
@@ -157,38 +174,43 @@ export async function planAliasPeerLinks(
       const conflicts = new Set<string>();
       const redirectAllowed = !options.excludeRedirects[peerName]?.includes(importer.aliasName);
       if (redirectAllowed) {
-        for (const { consumer, directory, redirects } of lookupConsumers(plan, peerName)) {
-          if (redirects.length > 0) {
-            for (const mapping of redirects) {
-              const label = consumer + ' -> ' + mapping.aliasName + '@' + mapping.resolvedVersion;
-              if (mapping.originalName !== name || !satisfies(mapping.resolvedVersion, range)) {
-                conflicts.add(label);
-                conflictingAliases.add(importer.aliasName);
-                conflictingAliases.add(mapping.aliasName);
-                continue;
+        for (const plan of group) {
+          for (const { consumer, directory, redirects } of lookupConsumers(plan, peerName)) {
+            if (redirects.length > 0) {
+              for (const mapping of redirects) {
+                const label = consumer + ' -> ' + mapping.aliasName + '@' + mapping.resolvedVersion;
+                if (
+                  aliasTargetName(mapping) !== name ||
+                  !satisfies(mapping.resolvedVersion, range)
+                ) {
+                  conflicts.add(label);
+                  consumerMismatches.add(plan);
+                  conflictingAliases.add(importer.aliasName);
+                  conflictingAliases.add(mapping.aliasName);
+                  continue;
+                }
+                const path = canonicalPath(
+                  findPackagePath(mapping.aliasName, options.projectRoot) ??
+                    join(options.projectRoot, 'node_modules', mapping.aliasName),
+                );
+                providers.set(path, [...(providers.get(path) ?? []), label]);
+                providerAliases.add(mapping.aliasName);
               }
-              const path = canonicalPath(
-                findPackagePath(mapping.aliasName, options.projectRoot) ??
-                  join(options.projectRoot, 'node_modules', mapping.aliasName),
-              );
-              providers.set(path, [...(providers.get(path) ?? []), label]);
-              providerAliases.add(mapping.aliasName);
-            }
-          } else {
-            const path = findPackagePath(peerName, directory);
-            const provider = path ? readManifest(path) : null;
-            if (path && matchesProvider(provider, name, range)) {
-              const identity = canonicalPath(path);
-              providers.set(identity, [
-                ...(providers.get(identity) ?? []),
-                consumer + ' -> ' + peerName + '@' + provider.version,
-              ]);
+            } else {
+              const path = findPackagePath(peerName, directory);
+              const provider = path ? readManifest(path) : null;
+              if (path && matchesProvider(provider, name, range)) {
+                const identity = canonicalPath(path);
+                providers.set(identity, [
+                  ...(providers.get(identity) ?? []),
+                  consumer + ' -> ' + peerName + '@' + provider.version,
+                ]);
+              }
             }
           }
         }
       }
       if (conflicts.size > 0) {
-        consumerMismatches.add(plan);
         diagnostics.push({
           code: 'ALIAS_PEER_UNSATISFIED',
           severity: 'error',
@@ -218,9 +240,9 @@ export async function planAliasPeerLinks(
       const plannedProviders = redirectAllowed
         ? mappings.filter(
             (mapping) =>
-              mapping !== importer &&
+              mapping.aliasName !== importerName &&
               mapping.originalName === peerName &&
-              mapping.originalName === name,
+              aliasTargetName(mapping) === name,
           )
         : [];
       let candidates = plannedProviders.filter((mapping) =>

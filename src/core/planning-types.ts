@@ -5,13 +5,23 @@ export interface PhysicalPeerRequest extends DependencyPath {
   packagePath: string;
 }
 
+export interface ResolvedPeerRequest extends PhysicalPeerRequest {
+  targetPackageName: string;
+}
+
 export interface PhysicalPeerConflict extends PeerConflict {
   requestedBy: PhysicalPeerRequest[];
-  conflictingRanges: PhysicalPeerRequest[];
+  conflictingRanges: ResolvedPeerRequest[];
 }
 
 export interface PlannedAliasMapping extends AliasMapping {
   importerPaths: string[];
+}
+
+export function aliasTargetName(
+  mapping: Pick<AliasMapping, 'originalName' | 'targetPackageName'>,
+): string {
+  return mapping.targetPackageName ?? mapping.originalName;
 }
 
 export interface ScopeRequestNames {
@@ -25,14 +35,15 @@ export type AliasScopeRequests = ReadonlyMap<string, ScopeRequestNames>;
 /** A selected provider and the entry requests whose scope it should cover. */
 export interface AliasGroup {
   aliasName: string;
+  targetPackageName: string;
   version: string;
   installSpec: string;
-  requests: readonly PhysicalPeerRequest[];
+  requests: readonly ResolvedPeerRequest[];
 }
 
 export interface PlannedAlias {
   mapping: PlannedAliasMapping;
-  consumers: readonly PhysicalPeerRequest[];
+  consumers: readonly ResolvedPeerRequest[];
   inheritedMismatches: readonly string[];
 }
 

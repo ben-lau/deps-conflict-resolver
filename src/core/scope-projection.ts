@@ -17,8 +17,10 @@ import type {
   AliasScopeRequests,
   PhysicalPeerRequest,
   PlannedAlias,
+  ResolvedPeerRequest,
   ScopeRequestNames,
 } from './planning-types';
+import { aliasTargetName } from './planning-types';
 import type { ScopeOptions } from './scope-matcher';
 import { createDirectoryScopeMatcher } from './scope-paths';
 
@@ -29,10 +31,11 @@ type PruneIncompatibleBranch = (
 
 interface PeerScope {
   packageName: string;
+  targetPackageName: string;
   version: string;
   rootPaths: readonly string[];
   excludedPackages: ReadonlySet<string>;
-  sharedImporterRanges?: ReadonlyMap<string, readonly string[]>;
+  sharedImporterRequests?: ReadonlyMap<string, readonly ResolvedPeerRequest[]>;
   pruneIncompatibleBranch?: PruneIncompatibleBranch;
 }
 
@@ -53,10 +56,11 @@ function projectPeerScope(
   workspace: VersionSpecResolver,
   {
     packageName,
+    targetPackageName,
     version,
     rootPaths,
     excludedPackages,
-    sharedImporterRanges,
+    sharedImporterRequests,
     pruneIncompatibleBranch,
   }: PeerScope,
 ) {
@@ -68,8 +72,14 @@ function projectPeerScope(
   const inheritedMismatches: string[] = [];
   const excludedPaths = new Set<string>();
   // Nested importers can inherit a redirect by path without a graph edge.
-  for (const [path, ranges] of sharedImporterRanges ?? []) {
-    if (ranges.some((range) => isValidRange(range) && !satisfies(version, range))) {
+  for (const [path, requests] of sharedImporterRequests ?? []) {
+    if (
+      requests.some(
+        (request) =>
+          request.targetPackageName !== targetPackageName ||
+          (isValidRange(request.requiredRange) && !satisfies(version, request.requiredRange)),
+      )
+    ) {
       visited.add(path);
       excludedPaths.add(path);
     }
@@ -86,17 +96,23 @@ function projectPeerScope(
       const requirements = getInstalledDependencyRequirements(node, packageName, workspace);
       const natural = getInstalledDependency(graph, node, packageName)?.manifest;
       const differentTarget =
-        Boolean(natural?.name && natural.name !== packageName) ||
-        requirements.some(({ name }) => name !== packageName);
+        requirements.some(({ name }) => name !== targetPackageName) ||
+        (packageName === targetPackageName &&
+          Boolean(natural?.name && natural.name !== targetPackageName));
       if (requirements.length > 0 && differentTarget) {
         excludedPaths.add(node.packagePath);
         continue;
       }
-      if (requirements.some((requirement) => isIncompatible(requirement, packageName, version))) {
+      if (
+        requirements.some((requirement) => isIncompatible(requirement, targetPackageName, version))
+      ) {
         const installed = natural?.version;
         const compatibleNative =
           installed &&
-          requirements.every(({ range }) => !isValidRange(range) || satisfies(installed, range));
+          requirements.every(
+            ({ name, range }) =>
+              natural.name === name && (!isValidRange(range) || satisfies(installed, range)),
+          );
         if (compatibleNative || pruneIncompatibleBranch?.(node.packagePath, requirements)) {
           excludedPaths.add(node.packagePath);
           continue;
@@ -131,25 +147,25 @@ export function projectAliasScopes(
     packageName,
     groups,
     conflictPackages,
-    sharedImporterRanges,
+    sharedImporterRequests,
   }: {
     packageName: string;
     groups: readonly AliasGroup[];
     conflictPackages: readonly string[];
-    sharedImporterRanges?: ReadonlyMap<string, readonly string[]>;
+    sharedImporterRequests?: ReadonlyMap<string, readonly ResolvedPeerRequest[]>;
   },
 ): PlannedAlias[] {
-  const excludedPackages = new Set(conflictPackages);
   const project = (
-    { aliasName, version, installSpec, requests }: AliasGroup,
+    { aliasName, targetPackageName, version, installSpec, requests }: AliasGroup,
     pruneIncompatibleBranch?: PruneIncompatibleBranch,
   ): PlannedAlias => {
     const scope = projectPeerScope(graph, workspace, {
       packageName,
+      targetPackageName,
       version,
       rootPaths: requests.map(({ packagePath }) => packagePath),
-      excludedPackages,
-      sharedImporterRanges,
+      excludedPackages: new Set([...conflictPackages, targetPackageName]),
+      sharedImporterRequests,
       pruneIncompatibleBranch,
     });
     const workspaceEntryNames = collectWorkspaceEntryNames(graph, requests);
@@ -158,6 +174,7 @@ export function projectAliasScopes(
       inheritedMismatches: scope.inheritedMismatches,
       mapping: {
         originalName: packageName,
+        ...(targetPackageName !== packageName && { targetPackageName }),
         aliasName,
         installSpec,
         resolvedVersion: version,
@@ -196,9 +213,13 @@ function createScopedProviderLookup(
 ): PruneIncompatibleBranch {
   const mappings = plans.map(({ mapping }) => mapping);
   const scopes = new Map(
-    mappings.map(({ aliasName, resolvedVersion, importerPaths }) => [
-      aliasName,
-      { version: resolvedVersion, paths: new Set(importerPaths) },
+    mappings.map((mapping) => [
+      mapping.aliasName,
+      {
+        name: aliasTargetName(mapping),
+        version: mapping.resolvedVersion,
+        paths: new Set(mapping.importerPaths),
+      },
     ]),
   );
   const coveredPaths = new Set(mappings.flatMap(({ importerPaths }) => importerPaths));
@@ -213,9 +234,7 @@ function createScopedProviderLookup(
       const scope = scopes.get(alias);
       return (
         scope?.paths.has(path) &&
-        requirements.every(
-          (requirement) => !isIncompatible(requirement, packageName, scope.version),
-        )
+        requirements.every((requirement) => !isIncompatible(requirement, scope.name, scope.version))
       );
     });
   };
@@ -226,22 +245,27 @@ export function findClosedPeerProvider(
   graph: InstalledDependencyGraph,
   workspace: VersionSpecResolver,
   packageName: string,
-  request: PhysicalPeerRequest,
-  ranges: Iterable<string> = [request.requiredRange],
+  request: ResolvedPeerRequest,
+  entryRequirements: readonly DependencyRequirement[],
 ): string | null {
+  const { targetPackageName } = request;
   const entry = graph.nodes.get(request.packagePath);
   if (!entry) return null;
   const provider = getInstalledDependency(graph, entry, packageName);
-  if (!provider || provider.manifest.name !== packageName) return null;
-  for (const range of ranges) {
-    if (!satisfies(provider.version, range)) return null;
-  }
+  if (!provider || provider.manifest.name !== targetPackageName) return null;
+  if (
+    entryRequirements.some(
+      ({ name, range }) => name !== targetPackageName || !satisfies(provider.version, range),
+    )
+  )
+    return null;
 
   const scope = projectPeerScope(graph, workspace, {
     packageName,
+    targetPackageName,
     version: provider.version,
     rootPaths: [entry.id],
-    excludedPackages: new Set([packageName]),
+    excludedPackages: new Set([packageName, targetPackageName]),
   });
   if (scope.inheritedMismatches.length > 0) return null;
   for (const path of scope.importerPaths) {
@@ -274,11 +298,11 @@ export function findClosedPeerProvider(
   return provider.id;
 }
 
-export function getRedirectedPeerRequests(
+export function getRedirectedPeerRequests<Request extends PhysicalPeerRequest>(
   packageName: string,
-  requests: PhysicalPeerRequest[],
+  requests: Request[],
   options: ScopeOptions,
-): PhysicalPeerRequest[] {
+): Request[] {
   if (!options.excludeRedirects[packageName]?.length) return requests;
   // Only explicit exclusions can rule out a root before version selection.
   const matchDirectory = createDirectoryScopeMatcher(
@@ -325,9 +349,10 @@ export function collectScopeRequestNames(
   for (const { mapping, consumers } of plans) {
     const importers = new Set(mapping.importerPaths);
     const entries = new Set(consumers.map(({ packagePath }) => packagePath));
-    const hostEntries = new Set<string>();
-    const hostDependencies = new Set<string>();
-    const transitive = new Set<string>();
+    const previous = scopeRequests.get(mapping.aliasName);
+    const hostEntries = new Set(previous?.hostEntries);
+    const hostDependencies = new Set(previous?.hostDependencies);
+    const transitive = new Set(previous?.transitive);
     // A request participates when both endpoints belong to the physical scope.
     for (const path of importers) {
       const requests = hostRequests.get(path);

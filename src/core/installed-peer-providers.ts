@@ -17,7 +17,11 @@ import {
 } from '../utils/version-spec';
 import { createDirectoryScopeMatcher, normalizePath } from './scope-paths';
 import type { InstalledDependencyGraph, InstalledPackageNode } from './dependency-graph';
-import type { PhysicalPeerConflict, PlannedAliasMapping } from './planning-types';
+import {
+  aliasTargetName,
+  type PhysicalPeerConflict,
+  type PlannedAliasMapping,
+} from './planning-types';
 import { ResolutionError } from './resolution-error';
 
 type ResolveAlias = (
@@ -305,7 +309,8 @@ function validateOptionalPeers(
         // Final analysis after installation checks the actual provider. Avoid
         // warning about the host during a preparation that plans to replace it.
         if (
-          alias?.originalName === expected.name &&
+          alias &&
+          aliasTargetName(alias) === expected.name &&
           satisfies(alias.resolvedVersion, expected.range)
         )
           continue;
@@ -313,7 +318,7 @@ function validateOptionalPeers(
         const activeAlias = alias?.installSpec === '' ? alias : undefined;
         const version = activeAlias?.resolvedVersion ?? actual?.version;
         if (!version || !isValidVersion(version)) continue;
-        const name = activeAlias?.originalName ?? actual?.manifest.name;
+        const name = activeAlias ? aliasTargetName(activeAlias) : actual?.manifest.name;
         if (name === expected.name && satisfies(version, expected.range)) continue;
         const key = JSON.stringify([node.id, peer, expected.name, expected.range]);
         if (reported.has(key)) continue;
@@ -359,9 +364,31 @@ function validateRequiredPeers(
       );
       const importer = graph.nodes.get(request.packagePath);
       const native = installedProvider(graph, importer, packageName);
-      if (matchesProvider(native?.manifest, name, range)) continue;
       const redirect = resolveAlias(packageName, request.packagePath);
       const alias = redirect?.mapping;
+      const check = {
+        packageName,
+        importerPath: request.packagePath,
+        requester: request.path.join('>'),
+        expectedName: name,
+        range,
+      };
+      if (alias) {
+        const selected = { name: aliasTargetName(alias), version: alias.resolvedVersion };
+        const explicitlyIncluded = delegatesPeerProvider(
+          options.includeRedirects[packageName],
+          request.path.at(-1),
+          importer?.manifest.name,
+        );
+        if (
+          selected.name !== name ||
+          (!explicitlyIncluded && !satisfies(selected.version, range))
+        ) {
+          diagnostics.push(providerDiagnostic(check, selected));
+        }
+        continue;
+      }
+      if (matchesProvider(native?.manifest, name, range)) continue;
       const delegates =
         redirect?.excluded ??
         delegatesPeerProvider(
@@ -375,15 +402,7 @@ function validateRequiredPeers(
         // The planner handles absent host declarations and incompatible host
         // versions separately. A compatible host can still be invisible here.
         if (!mainProjectVersion || !satisfies(mainProjectVersion, range)) continue;
-        if (alias?.originalName === name && satisfies(alias.resolvedVersion, range)) continue;
       }
-      const check = {
-        packageName,
-        importerPath: request.packagePath,
-        requester: request.path.join('>'),
-        expectedName: name,
-        range,
-      };
       if (defer && !delegates) {
         defer(check);
         continue;
@@ -427,7 +446,7 @@ function validateDirectTransitivePeers(
           const actual = installedProvider(graph, child, peer);
           const alias = resolveAlias(peer, child.packagePath)?.mapping;
           const version = alias?.resolvedVersion ?? actual?.version;
-          const providerName = alias?.originalName ?? actual?.manifest.name ?? peer;
+          const providerName = alias ? aliasTargetName(alias) : (actual?.manifest.name ?? peer);
           if (!version || !isValidVersion(version)) continue;
           if (providerName === expected && satisfies(version, range)) continue;
           const key = JSON.stringify([rootId, child.id, peer, range]);

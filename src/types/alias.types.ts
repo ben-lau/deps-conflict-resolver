@@ -10,6 +10,9 @@ export interface AliasMapping {
    */
   originalName: string;
 
+  /** Registry and manifest name when the peer requests it under a different name. */
+  targetPackageName?: string;
+
   /**
    * 别名（用于安装）
    */

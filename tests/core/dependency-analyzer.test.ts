@@ -1671,7 +1671,7 @@ describe('DependencyAnalyzer installed alias selection', () => {
           legacyRequest,
           { path: ['modern'], requiredRange: '^3.0.0', packagePath: modern },
         ],
-        conflictingRanges: [legacyRequest],
+        conflictingRanges: [{ ...legacyRequest, targetPackageName: 'vue' }],
         hasConflict: true,
         needsAlias: true,
       },

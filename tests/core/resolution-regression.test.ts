@@ -68,6 +68,170 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe('peer requests with an npm alias target', () => {
+  it.each(['2.1.0', '3.0.0'])(
+    'checks target identity even when the host request name is installed at %s',
+    async (hostVersion) => {
+      const root = project({
+        dependencies: {
+          legacy: '1.0.0',
+          api: hostVersion,
+          'api-compat': 'npm:api@2.1.0',
+          'engine-compat': 'npm:engine@2.1.0',
+        },
+      });
+      const consumer = pkg(root, 'legacy', { peerDependencies: { api: 'npm:engine@^2' } });
+      pkg(root, 'api', { version: hostVersion });
+      pkg(root, 'api-compat', { name: 'api', version: '2.1.0' });
+      pkg(root, 'engine-compat', { name: 'engine', version: '2.1.0' });
+
+      const resolver = await createResolver({ ...baseOptions(root), offline: true, strict: true });
+
+      expect(resolver.resolveModule('api/feature', join(consumer, 'index.js'))).toBe(
+        'engine-compat/feature',
+      );
+      expect(resolver.resolveModule('api', join(root, 'index.js'))).toBeNull();
+      expect(resolver.getDiagnostics()).toEqual([]);
+    },
+  );
+
+  it('keeps consumers of the same request name on their declared targets', async () => {
+    const root = project({
+      dependencies: {
+        first: '1.0.0',
+        second: '1.0.0',
+        api: '3.0.0',
+        'engine-compat': 'npm:engine@2.0.0',
+        'worker-compat': 'npm:worker@2.0.0',
+      },
+    });
+    const first = pkg(root, 'first', {
+      dependencies: { second: '1.0.0' },
+      peerDependencies: { api: 'npm:engine@^2' },
+    });
+    const second = pkg(root, 'second', { peerDependencies: { api: 'npm:worker@^2' } });
+    pkg(root, 'api', { version: '3.0.0' });
+    pkg(root, 'engine-compat', { name: 'engine', version: '2.0.0' });
+    pkg(root, 'worker-compat', { name: 'worker', version: '2.0.0' });
+
+    const resolver = await createResolver({
+      ...baseOptions(root, ['first', 'second']),
+      offline: true,
+      strict: true,
+    });
+
+    expect(resolver.resolveModule('api', join(first, 'index.js'))).toBe('engine-compat');
+    expect(resolver.resolveModule('api', join(second, 'index.js'))).toBe('worker-compat');
+    expect(resolver.getDiagnostics()).toEqual([]);
+  });
+
+  it('reports different targets required by two routes to one physical importer', async () => {
+    const root = project({
+      dependencies: {
+        legacy: '1.0.0',
+        alternate: 'npm:legacy@1.0.0',
+        api: '2.0.0',
+        'engine-compat': 'npm:engine@2.0.0',
+      },
+    });
+    const consumer = pkg(root, 'legacy', { peerDependencies: { api: 'npm:engine@^2' } });
+    symlinkSync(consumer, join(root, 'node_modules/alternate'), 'junction');
+    pkg(root, 'api', { version: '2.0.0' });
+    pkg(root, 'engine-compat', { name: 'engine', version: '2.0.0' });
+
+    const options = {
+      ...baseOptions(root, ['legacy', 'alternate']),
+      offline: true,
+      peerOverrides: { alternate: { api: '^2' } },
+    };
+    const resolver = await createResolver(options);
+
+    expect(resolver.resolveModule('api', join(consumer, 'index.js'))).toBeNull();
+    await expect(createResolver({ ...options, strict: true })).rejects.toMatchObject({
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'AMBIGUOUS_IMPORTER', importerPaths: [consumer] }),
+      ]),
+    });
+  });
+
+  it('reuses one verified provider for different request names', async () => {
+    const root = project({
+      dependencies: {
+        legacy: '1.0.0',
+        api: '3.0.0',
+        sdk: '3.0.0',
+        'engine-compat': 'npm:engine@2.0.0',
+      },
+    });
+    const consumer = pkg(root, 'legacy', {
+      peerDependencies: { api: 'npm:engine@^2', sdk: 'npm:engine@^2' },
+    });
+    for (const name of ['api', 'sdk']) pkg(root, name, { version: '3.0.0' });
+    pkg(root, 'engine-compat', { name: 'engine', version: '2.0.0' });
+
+    const resolver = await createResolver({ ...baseOptions(root), offline: true, strict: true });
+
+    expect(resolver.resolveModule('api', join(consumer, 'index.js'))).toBe('engine-compat');
+    expect(resolver.resolveModule('sdk', join(consumer, 'index.js'))).toBe('engine-compat');
+  });
+
+  it('links the alias peer to the right target and keeps the host request native', async () => {
+    const root = project({
+      dependencies: {
+        legacy: '1.0.0',
+        api: '3.0.0',
+        adapter: '2.0.0',
+        'engine-compat': 'npm:engine@2.0.0',
+        'adapter-compat': 'npm:adapter@1.0.0',
+      },
+    });
+    const consumer = pkg(root, 'legacy', {
+      peerDependencies: { api: 'npm:engine@^2', adapter: '^1' },
+    });
+    pkg(root, 'api', { version: '3.0.0' });
+    pkg(root, 'adapter', { version: '2.0.0' });
+    pkg(root, 'engine-compat', { name: 'engine', version: '2.0.0' });
+    const adapter = pkg(root, 'adapter-compat', {
+      name: 'adapter',
+      peerDependencies: { api: 'npm:engine@^2' },
+    });
+
+    const resolver = await createResolver({ ...baseOptions(root), offline: true, strict: true });
+
+    expect(resolver.resolveModule('adapter', join(consumer, 'index.js'))).toBe('adapter-compat');
+    expect(resolver.resolveModule('api', join(adapter, 'index.js'))).toBe('engine-compat');
+    expect(resolver.resolveModule('api', join(root, 'index.js'))).toBeNull();
+  });
+
+  it('fetches and installs the scoped target and verifies reuse of an unsaved install', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', api: '3.0.0' } });
+    const consumer = pkg(root, 'legacy', { peerDependencies: { api: 'npm:@tools/engine@^2' } });
+    pkg(root, 'api', { version: '3.0.0' });
+    const target = { name: '@tools/engine', version: '2.1.0' };
+    const fetch = mockRegistry(target);
+    const install = vi.fn(async ([spec]: string[]) => {
+      const aliasName = spec!.slice(0, spec!.indexOf('@npm:'));
+      pkg(root, aliasName, target);
+      return { success: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    });
+    vi.spyOn(packageManager, 'createPackageManagerAdapter').mockReturnValue({ install });
+
+    const resolver = await createResolver({
+      ...baseOptions(root),
+      autoInstall: true,
+      strict: true,
+    });
+
+    expect(fetch.mock.calls.map(([request]) => decodeURIComponent(requestPath(request)))).toEqual([
+      '/@tools/engine',
+    ]);
+    const aliasName = resolver.resolveModule('api', join(consumer, 'index.js'));
+    expect(aliasName).toBeTruthy();
+    expect(install).toHaveBeenCalledExactlyOnceWith([aliasName + '@npm:@tools/engine@2.1.0']);
+    expect(resolver.getInstallResult()).toMatchObject({ installed: [aliasName], failed: [] });
+  });
+});
+
 describe('diagnostics and deterministic offline operation', () => {
   function vueProject(withAlias = true) {
     const root = project({

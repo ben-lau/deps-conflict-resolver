@@ -26,7 +26,9 @@ import type {
   PhysicalPeerRequest,
   PlannedAlias,
   PlannedAliasMapping,
+  ResolvedPeerRequest,
 } from './planning-types';
+import { aliasTargetName } from './planning-types';
 import type { RegistryClient } from './registry-client';
 import {
   collectScopeRequestNames,
@@ -43,10 +45,10 @@ function peerPlanKey(plans: PlannedAlias[]): string {
   return JSON.stringify(plans.map(({ mapping }) => [mapping.aliasName, mapping.resolvedVersion]));
 }
 
-function groupRequestsByImporter(
-  requests: readonly PhysicalPeerRequest[],
-): Map<string, PhysicalPeerRequest[]> {
-  const byImporter = new Map<string, PhysicalPeerRequest[]>();
+function groupRequestsByImporter<Request extends PhysicalPeerRequest>(
+  requests: readonly Request[],
+): Map<string, Request[]> {
+  const byImporter = new Map<string, Request[]>();
   for (const request of requests) {
     const group = byImporter.get(request.packagePath);
     if (group) group.push(request);
@@ -64,16 +66,16 @@ type PeerRedirects = (peerName: string) => readonly PlannedAliasMapping[];
 type PeerCompatibility = 'compatible' | 'unresolved' | 'consumer-mismatch';
 
 interface PlannedPeerRequests {
-  all: readonly PhysicalPeerRequest[];
-  redirected: readonly PhysicalPeerRequest[];
-  sharedImporterRanges: ReadonlyMap<string, readonly string[]>;
+  all: readonly ResolvedPeerRequest[];
+  redirected: readonly ResolvedPeerRequest[];
+  sharedImporterRequests: ReadonlyMap<string, readonly ResolvedPeerRequest[]>;
 }
 
 /** Group physical importers whose peer requests have an available version in common. */
-export function groupRangesByCompatibility(
-  requests: readonly PhysicalPeerRequest[],
+export function groupRangesByCompatibility<Request extends PhysicalPeerRequest>(
+  requests: readonly Request[],
   availableVersions: readonly string[],
-): PhysicalPeerRequest[][] {
+): Request[][] {
   // One semver scan per distinct range, scoped to this version universe.
   // Indices preserve duplicate-version counts and the original tie order.
   const candidates = new Map<string, Set<number>>();
@@ -99,7 +101,7 @@ export function groupRangesByCompatibility(
         ),
     }))
     .sort((a, b) => a.matching.size - b.matching.size || a.index - b.index);
-  const groups: Array<{ requests: PhysicalPeerRequest[]; matching: Set<number> }> = [];
+  const groups: Array<{ requests: Request[]; matching: Set<number> }> = [];
   for (const { requests: unit, matching } of ordered) {
     if (matching.size === 0) continue;
     let added = false;
@@ -190,16 +192,14 @@ class AliasVersionPlanner {
     // 收集所有冲突包的名称
     const allConflictPackageNames = aliasNeeded.map((c) => c.packageName);
     for (const { packageName, requests } of aliasNeeded) {
-      const sharedImporterRanges = new Map<string, string[]>();
+      const sharedImporterRequests = new Map<string, ResolvedPeerRequest[]>();
       for (const [importer, group] of groupRequestsByImporter(requests)) {
-        if (group.length < 2) continue;
-        const ranges = [...new Set(group.map(({ requiredRange }) => requiredRange))];
-        sharedImporterRanges.set(importer, ranges);
+        if (group.length > 1) sharedImporterRequests.set(importer, group);
       }
       this.peerAliasRequests.set(packageName, {
         all: requests,
         redirected: getRedirectedPeerRequests(packageName, requests, this.options),
-        sharedImporterRanges,
+        sharedImporterRequests,
       });
     }
 
@@ -264,7 +264,7 @@ class AliasVersionPlanner {
     packageName,
     requestedBy,
     conflictingRanges,
-  }: PhysicalPeerConflict): PhysicalPeerRequest[] {
+  }: PhysicalPeerConflict): ResolvedPeerRequest[] {
     const redirected = new Map(conflictingRanges.map((request) => [request.path, request]));
     const importers = new Set(conflictingRanges.map(({ packagePath }) => packagePath));
     return requestedBy.flatMap((request) => {
@@ -273,13 +273,13 @@ class AliasVersionPlanner {
       if (!importers.has(request.packagePath)) return [];
       // A redirect changes the physical importer's provider for every entry
       // that shares it, including entries satisfied by the host today.
-      const { range } = resolveDependencyRequirement(
+      const { name, range } = resolveDependencyRequirement(
         packageName,
         request.requiredRange,
         this.workspace,
         request.packagePath,
       );
-      return [{ ...request, requiredRange: range }];
+      return [{ ...request, requiredRange: range, targetPackageName: name }];
     });
   }
 
@@ -298,6 +298,7 @@ class AliasVersionPlanner {
     // Keep that provider fixed during selection, then verify the complete plan.
     for (const plan of mismatches) {
       const { originalName, aliasName } = plan.mapping;
+      const targetPackageName = aliasTargetName(plan.mapping);
       const ranges = [...new Set(plan.consumers.map(({ requiredRange }) => requiredRange))];
       const peerRedirects = (peer: string) =>
         lookupConsumers(plan, peer).flatMap(({ redirects }) => redirects);
@@ -306,26 +307,27 @@ class AliasVersionPlanner {
       const select = (versions: string[]) =>
         this.planAliasMappingForGroup(
           originalName,
+          targetPackageName,
           plan.consumers,
           ranges,
           versions,
           availableNames,
           peerRedirects,
         );
-      let replacement = select(versionsByPackage.get(originalName) ?? []);
+      let replacement = select(versionsByPackage.get(targetPackageName) ?? []);
       if (
         !replacement &&
         this.options.autoInstall &&
         !this.options.offline &&
-        !versionsByPackage.has(originalName)
+        !versionsByPackage.has(targetPackageName)
       ) {
         let versions: string[] = [];
         try {
-          versions = await this.registry.fetchAllVersions(originalName, this.options.registry);
+          versions = await this.registry.fetchAllVersions(targetPackageName, this.options.registry);
         } catch {
           // Preserve the original mismatch when replacement metadata is unavailable.
         }
-        versionsByPackage.set(originalName, versions);
+        versionsByPackage.set(targetPackageName, versions);
         replacement = select(versions);
       }
       if (!replacement) continue;
@@ -353,6 +355,7 @@ class AliasVersionPlanner {
         return (
           replacements.get(plan) ?? {
             aliasName,
+            targetPackageName: aliasTargetName(plan.mapping),
             version: resolvedVersion,
             installSpec,
             requests: plan.consumers,
@@ -413,7 +416,7 @@ class AliasVersionPlanner {
         links.conflictingAliases.has(mapping.aliasName),
       );
       for (const plan of conflicts) {
-        const name = plan.mapping.originalName;
+        const name = aliasTargetName(plan.mapping);
         if (!versionsByPackage.has(name)) {
           if (canFetch) {
             const waiting = needsVersions.get(name) ?? new Set<SearchState>();
@@ -488,25 +491,27 @@ class AliasVersionPlanner {
     plans: PlannedAlias[],
     versionsByPackage: ReadonlyMap<string, string[]>,
   ): Iterable<AliasGroup> {
-    const { originalName, aliasName, resolvedVersion } = plan.mapping;
+    const { aliasName, resolvedVersion } = plan.mapping;
+    const targetPackageName = aliasTargetName(plan.mapping);
     const requests = plan.consumers;
     const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
     const used = new Set(plans.map(({ mapping }) => mapping.aliasName));
-    for (const { name, version } of this.inventory.discover(originalName).candidates) {
+    for (const { name, version } of this.inventory.discover(targetPackageName).candidates) {
       if (!used.has(name) && ranges.every((range) => satisfies(version, range))) {
-        yield { aliasName: name, version, installSpec: '', requests };
+        yield { aliasName: name, targetPackageName, version, installSpec: '', requests };
       }
     }
-    const versions = versionsByPackage.get(originalName);
+    const versions = versionsByPackage.get(targetPackageName);
     if (!versions || this.options.offline) return;
     if (plan.mapping.installSpec) used.delete(aliasName);
     for (const version of findIntersection(versions, ranges).sort((a, b) => compare(b, a))) {
       if (version === resolvedVersion) continue;
       // An absent manifest would require a new request for each speculative version.
-      if (!this.registry.getCachedManifest?.(originalName, version, this.options.registry))
+      if (!this.registry.getCachedManifest?.(targetPackageName, version, this.options.registry))
         continue;
       yield {
-        ...this.inventory.planInstall(originalName, version, used),
+        ...this.inventory.planInstall(targetPackageName, version, used),
+        targetPackageName,
         version,
         requests,
       };
@@ -518,26 +523,67 @@ class AliasVersionPlanner {
    */
   private async createAliasMappingsForConflict(
     packageName: string,
-    aliasRequests: PhysicalPeerRequest[],
+    aliasRequests: ResolvedPeerRequest[],
     allConflictPackageNames: string[],
     usedAliasNames: Set<string>,
     versionsByPackage: Map<string, string[]>,
   ): Promise<PlannedAlias[]> {
-    logger.debug(`Creating alias for "${packageName}"`);
+    const requestsByTarget = new Map<string, ResolvedPeerRequest[]>();
+    for (const [importerPath, requests] of groupRequestsByImporter(aliasRequests)) {
+      const targets = new Set(requests.map(({ targetPackageName }) => targetPackageName));
+      if (targets.size > 1) {
+        this.diagnostics.push({
+          code: 'AMBIGUOUS_IMPORTER',
+          severity: 'error',
+          packageName,
+          requestedBy: requests.map(({ path }) => path.join('>')),
+          importerPaths: [importerPath],
+          message: `One physical importer requires different packages for ${packageName} (${[...targets].join(' and ')})`,
+        });
+        continue;
+      }
+      const target = requests[0]!.targetPackageName;
+      const targetRequests = requestsByTarget.get(target);
+      if (targetRequests) targetRequests.push(...requests);
+      else requestsByTarget.set(target, requests);
+    }
 
-    const { ambiguity } = this.inventory.discover(packageName);
+    const groups: AliasGroup[] = [];
+    for (const [target, requests] of requestsByTarget) {
+      groups.push(
+        ...(await this.planTargetAliases(
+          packageName,
+          target,
+          requests,
+          usedAliasNames,
+          versionsByPackage,
+        )),
+      );
+    }
+    return this.buildAliasPlans(packageName, groups, allConflictPackageNames);
+  }
+
+  private async planTargetAliases(
+    packageName: string,
+    targetPackageName: string,
+    aliasRequests: ResolvedPeerRequest[],
+    usedAliasNames: Set<string>,
+    versionsByPackage: Map<string, string[]>,
+  ): Promise<AliasGroup[]> {
+    const { ambiguity } = this.inventory.discover(targetPackageName);
     if (ambiguity) {
-      this.diagnostics.push(ambiguity);
+      this.diagnostics.push({ ...ambiguity, packageName });
       return [];
     }
 
     // An existing alias must satisfy every request from the physical importer.
-    const reusedAliasGroups = new Map<InstalledAlias, PhysicalPeerRequest[]>();
-    const unresolvedGroups: PhysicalPeerRequest[][] = [];
+    const reusedAliasGroups = new Map<InstalledAlias, ResolvedPeerRequest[]>();
+    const unresolvedGroups: ResolvedPeerRequest[][] = [];
     for (const [importer, requests] of groupRequestsByImporter(aliasRequests)) {
       const ranges = [...new Set(requests.map(({ requiredRange }) => requiredRange))];
       const existingAlias = this.findExistingAliasForRanges(
         packageName,
+        targetPackageName,
         ranges,
         new Set(),
         requests,
@@ -576,18 +622,16 @@ class AliasVersionPlanner {
       logger.debug(`    Reusing ${alias.scope} alias: ${alias.name}@${alias.version}`);
       plannedGroups.push({
         aliasName: alias.name,
+        targetPackageName,
         version: alias.version,
         installSpec: '', // 不需要安装
         requests,
       });
     }
 
-    const finalizeMappings = () =>
-      this.buildAliasPlans(packageName, plannedGroups, allConflictPackageNames);
-
     // 没有未匹配的请求时，不访问 registry。
     if (unresolvedGroups.length === 0) {
-      return finalizeMappings();
+      return plannedGroups;
     }
 
     const unresolvedRequests = unresolvedGroups.flat();
@@ -606,30 +650,32 @@ class AliasVersionPlanner {
         }),
         message:
           'No installed alias satisfies ' +
-          packageName +
+          targetPackageName +
           ' in offline mode' +
           (jointRanges.length
             ? '. Each shared importer needs one version for ' + jointRanges.join(', ')
             : ''),
       });
-      return finalizeMappings();
+      return plannedGroups;
     }
 
     // 只为未匹配请求获取远程版本；registry 失败时保留前面已经生成的复用映射。
     let versions: string[];
     try {
-      versions = await this.registry.fetchAllVersions(packageName, this.options.registry);
-      versionsByPackage.set(packageName, versions);
+      versions =
+        versionsByPackage.get(targetPackageName) ??
+        (await this.registry.fetchAllVersions(targetPackageName, this.options.registry));
+      versionsByPackage.set(targetPackageName, versions);
     } catch (error) {
-      versionsByPackage.set(packageName, []);
+      versionsByPackage.set(targetPackageName, []);
       this.diagnostics.push({
         code: 'REGISTRY_ERROR',
         severity: 'error',
         packageName,
-        message: 'Failed to fetch versions for ' + packageName + ': ' + String(error),
+        message: 'Failed to fetch versions for ' + targetPackageName + ': ' + String(error),
       });
       logger.warn(`Failed to fetch versions for ${packageName}: ${String(error)}`);
-      return finalizeMappings();
+      return plannedGroups;
     }
 
     if (versions.length === 0) {
@@ -637,10 +683,10 @@ class AliasVersionPlanner {
         code: 'NO_MATCHING_VERSION',
         severity: 'error',
         packageName,
-        message: 'No versions available for ' + packageName,
+        message: 'No versions available for ' + targetPackageName,
       });
       logger.warn(`No versions found for ${packageName}`);
-      return finalizeMappings();
+      return plannedGroups;
     }
 
     // 仅对未匹配请求按范围兼容性分组
@@ -656,7 +702,7 @@ class AliasVersionPlanner {
         packageName,
         requestedBy:
           requests.length === 1 ? first.path : requests.map(({ path }) => path.join('>')),
-        message: 'No available version satisfies ' + packageName + '@' + ranges.join(' and '),
+        message: 'No available version satisfies ' + targetPackageName + '@' + ranges.join(' and '),
       });
     }
     logger.debug(`Creating alias for "${packageName}": ${rangeGroups.length} version groups`);
@@ -672,6 +718,7 @@ class AliasVersionPlanner {
 
       const planned = this.planAliasMappingForGroup(
         packageName,
+        targetPackageName,
         group,
         groupRanges,
         versions,
@@ -685,7 +732,7 @@ class AliasVersionPlanner {
       }
     }
 
-    return finalizeMappings();
+    return plannedGroups;
   }
 
   private buildAliasPlans(
@@ -697,7 +744,7 @@ class AliasVersionPlanner {
       packageName,
       groups,
       conflictPackages: allConflictPackageNames,
-      sharedImporterRanges: this.peerAliasRequests.get(packageName)?.sharedImporterRanges,
+      sharedImporterRequests: this.peerAliasRequests.get(packageName)?.sharedImporterRequests,
     });
   }
 
@@ -706,7 +753,8 @@ class AliasVersionPlanner {
    */
   private planAliasMappingForGroup(
     packageName: string,
-    group: readonly PhysicalPeerRequest[],
+    targetPackageName: string,
+    group: readonly ResolvedPeerRequest[],
     groupRanges: string[],
     versions: string[],
     usedAliasNames: Set<string>,
@@ -715,6 +763,7 @@ class AliasVersionPlanner {
     // 1. 先检查是否有现有别名可复用（包括 workspace 级别）
     const existingAlias = this.findExistingAliasForRanges(
       packageName,
+      targetPackageName,
       groupRanges,
       usedAliasNames,
       group,
@@ -728,6 +777,7 @@ class AliasVersionPlanner {
 
       return {
         aliasName: existingAlias.name,
+        targetPackageName,
         version: existingAlias.version,
         installSpec: '', // 不需要安装
         requests: group,
@@ -748,11 +798,12 @@ class AliasVersionPlanner {
 
     // 3. 生成新的别名名称
     const cachedManifest = (version: string) =>
-      this.registry.getCachedManifest?.(packageName, version, this.options.registry);
+      this.registry.getCachedManifest?.(targetPackageName, version, this.options.registry);
     const compatiblePeers = (version: string, manifest: PackageJson) =>
       this.checkPeerCompatibility(
         manifest,
-        this.inventory.planInstall(packageName, version, usedAliasNames).aliasName,
+        packageName,
+        this.inventory.planInstall(targetPackageName, version, usedAliasNames).aliasName,
         this.options.projectRoot,
         group,
         peerRedirects,
@@ -768,7 +819,7 @@ class AliasVersionPlanner {
       bestVersion = alternative ?? bestVersion;
     }
     const { aliasName, installSpec } = this.inventory.planInstall(
-      packageName,
+      targetPackageName,
       bestVersion,
       usedAliasNames,
     );
@@ -777,6 +828,7 @@ class AliasVersionPlanner {
 
     return {
       aliasName,
+      targetPackageName,
       version: bestVersion,
       installSpec,
       requests: group,
@@ -785,14 +837,15 @@ class AliasVersionPlanner {
 
   private findExistingAliasForRanges(
     packageName: string,
+    targetPackageName: string,
     ranges: string[],
     excludeAliases: Set<string>,
-    consumers: readonly PhysicalPeerRequest[],
+    consumers: readonly ResolvedPeerRequest[],
     peerRedirects?: PeerRedirects,
   ): InstalledAlias | null {
     let fallback: InstalledAlias | null = null;
     const canPrepareReplacement = this.options.autoInstall && !this.options.offline;
-    for (const candidate of this.inventory.discover(packageName).candidates) {
+    for (const candidate of this.inventory.discover(targetPackageName).candidates) {
       if (
         excludeAliases.has(candidate.name) ||
         !ranges.every((range) => satisfies(candidate.version, range))
@@ -800,6 +853,7 @@ class AliasVersionPlanner {
         continue;
       const compatibility = this.checkPeerCompatibility(
         candidate.manifest,
+        packageName,
         candidate.name,
         candidate.installedPath,
         consumers,
@@ -817,13 +871,14 @@ class AliasVersionPlanner {
 
   private checkPeerCompatibility(
     manifest: PackageJson,
+    peerRequestName: string,
     requestName: string,
     baseDir: string,
-    consumers: readonly PhysicalPeerRequest[],
+    consumers: readonly ResolvedPeerRequest[],
     peerRedirects?: PeerRedirects,
   ): PeerCompatibility {
     let compatibility: PeerCompatibility = 'compatible';
-    const ownPlan = manifest.name ? this.peerAliasRequests.get(manifest.name) : undefined;
+    const ownPlan = this.peerAliasRequests.get(peerRequestName);
     const redirectedConsumers =
       ownPlan && ownPlan.all !== ownPlan.redirected
         ? consumers.filter((consumer) =>
@@ -846,7 +901,7 @@ class AliasVersionPlanner {
         if (
           selected.some(
             (provider) =>
-              provider.originalName !== name || !satisfies(provider.resolvedVersion, range),
+              aliasTargetName(provider) !== name || !satisfies(provider.resolvedVersion, range),
           )
         ) {
           return 'consumer-mismatch';
@@ -863,27 +918,32 @@ class AliasVersionPlanner {
         const provider = readVisiblePackageJson(peerName, baseDir, this.watchFiles);
         if (matchesProvider(provider, name, range)) continue;
       } else if (
-        name !== peerName ||
-        shared.some(({ requiredRange }) => !rangesIntersect(requiredRange, range))
+        shared.some(
+          ({ targetPackageName, requiredRange }) =>
+            targetPackageName !== name || !rangesIntersect(requiredRange, range),
+        )
       ) {
         return 'consumer-mismatch';
       }
-      if (!redirectAllowed || !planned || name !== peerName) {
+      const alternatives = planned?.all.filter(
+        ({ targetPackageName }) => targetPackageName === name,
+      );
+      if (!redirectAllowed || !alternatives?.length) {
         compatibility = 'unresolved';
         continue;
       }
       const installed = this.inventory
-        .discover(peerName)
+        .discover(name)
         .candidates.filter(({ version }) =>
           shared.length > 0
             ? shared.every(({ requiredRange }) => satisfies(version, requiredRange))
-            : planned.all.some(({ requiredRange }) => satisfies(version, requiredRange)),
+            : alternatives.some(({ requiredRange }) => satisfies(version, requiredRange)),
         );
       if (installed.some(({ version }) => satisfies(version, range))) continue;
       if (
         this.options.offline ||
         (shared.length > 0 && installed.length > 0) ||
-        !planned.all.some(({ requiredRange }) => rangesIntersect(requiredRange, range))
+        !alternatives.some(({ requiredRange }) => rangesIntersect(requiredRange, range))
       )
         compatibility = 'unresolved';
     }

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
-import type { PlannedAlias, PlannedAliasMapping } from './planning-types';
+import { aliasTargetName, type PlannedAlias, type PlannedAliasMapping } from './planning-types';
 import {
   getInstalledDependency,
   getInstalledDependencyRequirements,
@@ -16,10 +16,16 @@ import {
 } from '../utils/fs';
 import { getEffectivePeerDependencies } from '../utils/peer-overrides';
 import { isValidRange, satisfies } from '../utils/semver';
-import { resolveDependencyRequirement, type VersionSpecResolver } from '../utils/version-spec';
+import {
+  matchesProvider,
+  resolveDependencyRequirement,
+  type DependencyRequirement,
+  type VersionSpecResolver,
+} from '../utils/version-spec';
 
 interface Provider {
   path: string;
+  name: string;
   version: string;
   label: string;
 }
@@ -30,7 +36,7 @@ interface ConfiguredPeerRequest {
   manifestName?: string;
   packagePath: string;
   requestPath: string[];
-  range: string;
+  requirement: DependencyRequirement;
 }
 
 interface PeerValidation {
@@ -87,14 +93,10 @@ export function validateSharedPeerContexts(
     if (!path) return false;
     const physical = canonicalPath(path);
     const manifest = readManifest(physical);
-    if (
-      manifest?.name !== mapping.originalName ||
-      !manifest.version ||
-      !satisfies(manifest.version, mapping.resolvedVersion)
-    )
-      return false;
+    if (!matchesProvider(manifest, aliasTargetName(mapping), mapping.resolvedVersion)) return false;
     aliases.set(mapping.aliasName, {
       path: physical,
+      name: manifest.name,
       version: manifest.version,
       label: mapping.aliasName + '@' + manifest.version,
     });
@@ -152,8 +154,12 @@ export function validateSharedPeerContexts(
         manifestName: node.manifest.name,
         packagePath: node.packagePath,
         requestPath,
-        range: resolveDependencyRequirement(peer, effectivePeer.range, detector, node.packagePath)
-          .range,
+        requirement: resolveDependencyRequirement(
+          peer,
+          effectivePeer.range,
+          detector,
+          node.packagePath,
+        ),
       });
     }
     if (!installationPending && graph.rootRequests.size > 1) {
@@ -240,8 +246,9 @@ function validateDescendantProviders(
     for (const path of inheritedMismatches) paths.set(path, 'inherited');
   }
   for (const [peer, paths] of pathsByPeer) {
-    const singleAlias =
-      installedPlans.filter(({ mapping }) => mapping.originalName === peer).length === 1;
+    const mappings = installedPlans.filter(({ mapping }) => mapping.originalName === peer);
+    const targets = new Set(mappings.map(({ mapping }) => aliasTargetName(mapping)));
+    const singleAlias = mappings.length === 1;
     const explicit = [
       ...(options.includeRedirects[peer] ?? []),
       ...(options.excludeRedirects[peer] ?? []),
@@ -254,16 +261,14 @@ function validateDescendantProviders(
 
       const requirements = getInstalledDependencyRequirements(node, peer, detector).filter(
         (requirement) =>
-          !requirement.optional && requirement.name === peer && isValidRange(requirement.range),
+          !requirement.optional && targets.has(requirement.name) && isValidRange(requirement.range),
       );
       if (requirements.length === 0) continue;
 
       const natural = getInstalledDependency(graph, node, peer)?.manifest;
-      const naturalVersion = natural?.version;
-      const naturalMatches =
-        naturalVersion &&
-        (!natural?.name || natural.name === peer) &&
-        requirements.every(({ range }) => satisfies(naturalVersion, range));
+      const naturalMatches = requirements.every(({ name, range }) =>
+        matchesProvider(natural, name, range),
+      );
       if (naturalMatches && singleAlias && kind === 'pruned') continue;
 
       const decision = getMatcher()(peer, path);
@@ -271,7 +276,7 @@ function validateDescendantProviders(
       const provider = decision.resolved ? aliases.get(decision.resolved) : undefined;
       if (
         decision.resolved
-          ? provider && requirements.every(({ range }) => satisfies(provider.version, range))
+          ? requirements.every(({ name, range }) => matchesProvider(provider, name, range))
           : naturalMatches
       ) {
         continue;
@@ -305,16 +310,16 @@ function validateConfiguredImporterAliases(
   }
   for (const [path, matching] of requestsByPath) {
     const names = new Set(matching.map(({ nodeName }) => nodeName));
-    const ranges = new Set(matching.map(({ range }) => range).filter(isValidRange));
+    const requirements = matching
+      .map(({ requirement }) => requirement)
+      .filter(({ range }) => isValidRange(range));
     if (names.size < 2) continue;
 
     const decision = getMatcher()(peer, path);
     const provider = decision.resolved ? aliases.get(decision.resolved) : undefined;
     if (
       decision.reason !== 'ambiguous' &&
-      (!provider ||
-        ranges.size < 2 ||
-        [...ranges].every((range) => satisfies(provider.version, range)))
+      (!provider || requirements.every(({ name, range }) => matchesProvider(provider, name, range)))
     )
       continue;
 
@@ -326,7 +331,7 @@ function validateConfiguredImporterAliases(
       aliases: decision.aliases,
       importerPaths: [path],
       message: provider
-        ? `One physical importer is configured under multiple names with ${peer} requirements that the selected ${provider.label} cannot satisfy (${[...ranges].join(', ')})`
+        ? `One physical importer is configured under multiple names with ${peer} requirements that the selected ${provider.label} cannot satisfy (${[...new Set(requirements.map(({ name, range }) => (name === peer ? range : name + '@' + range)))].join(', ')})`
         : `Multiple ${peer} aliases match the same configured importer: ${decision.aliases.join(', ')}`,
     });
   }
@@ -361,11 +366,11 @@ function validateSharedContexts(
     if (
       aliasProvider &&
       candidateRoots.every(
-        ({ nodeName, manifestName, packagePath, range }) =>
+        ({ nodeName, manifestName, packagePath, requirement }) =>
           positivePaths.has(packagePath) &&
           !prunedPaths.has(packagePath) &&
           !isRootExcluded(nodeName, manifestName, packagePath) &&
-          satisfies(aliasProvider.version, range),
+          matchesProvider(aliasProvider, requirement.name, requirement.range),
       )
     ) {
       return;
@@ -374,21 +379,27 @@ function validateSharedContexts(
 
   const match = validation.getMatcher();
   const roots: Array<{ nodeId: string; consumer: string; provider: Provider }> = [];
-  for (const { nodeId, packagePath, requestPath, range } of candidateRoots) {
+  for (const {
+    nodeId,
+    packagePath,
+    requestPath,
+    requirement: { name, range },
+  } of candidateRoots) {
     const decision = match(peer, packagePath);
     if (decision.reason === 'ambiguous') continue;
     let provider = decision.resolved ? aliases.get(decision.resolved) : undefined;
     if (!decision.resolved) {
       const path = findPackagePath(peer, packagePath);
       const natural = path ? readManifest(canonicalPath(path)) : null;
-      if (path && natural?.version)
+      if (path && matchesProvider(natural, name, range))
         provider = {
           path: canonicalPath(path),
+          name: natural.name,
           version: natural.version,
-          label: peer + '@' + natural.version,
+          label: natural.name + '@' + natural.version,
         };
     }
-    if (provider && satisfies(provider.version, range))
+    if (provider && matchesProvider(provider, name, range))
       roots.push({ nodeId, consumer: requestPath.join('>'), provider });
   }
   if (new Set(roots.map(({ provider }) => provider.path)).size < 2) return;
@@ -412,11 +423,7 @@ function validateSharedContexts(
     )
       continue;
     const requirements = getInstalledDependencyRequirements(node, peer, detector);
-    if (
-      requirements.some(
-        ({ name, range }) => name !== peer || !satisfies(context.provider.version, range),
-      )
-    ) {
+    if (requirements.some(({ name, range }) => !matchesProvider(context.provider, name, range))) {
       continue;
     }
     if (

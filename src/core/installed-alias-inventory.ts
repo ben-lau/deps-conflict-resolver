@@ -11,6 +11,7 @@ import {
   matchesExactVersion,
 } from '../utils/semver';
 import { declaredDependencies, parseNpmAlias } from '../utils/version-spec';
+import { aliasTargetName } from './planning-types';
 import type { WorkspaceDetector } from './workspace-detector';
 
 const logger = createLogger('dependency-analyzer');
@@ -91,9 +92,9 @@ export class InstalledAliasInventory {
     const installedWithoutDeclaration = Object.fromEntries(
       preparedAliases
         .filter(({ aliasName }) => !Object.hasOwn(declared, aliasName))
-        .map(({ aliasName, originalName, resolvedVersion }) => [
-          aliasName,
-          'npm:' + originalName + '@' + resolvedVersion,
+        .map((mapping) => [
+          mapping.aliasName,
+          'npm:' + aliasTargetName(mapping) + '@' + mapping.resolvedVersion,
         ]),
     );
     this.hostDeclarations = { ...installedWithoutDeclaration, ...declared };

@@ -9,6 +9,7 @@ import {
   type PackageManagerAdapter,
 } from './package-manager-adapter';
 import { findAliasInstallLocation } from './installed-alias-inventory';
+import { aliasTargetName } from './planning-types';
 
 const logger = createLogger('package-installer');
 
@@ -74,7 +75,7 @@ export class PackageInstaller {
         code: 'ALIAS_NAME_OCCUPIED',
         aliasName: mapping.aliasName,
         expected: {
-          packageName: mapping.originalName,
+          packageName: aliasTargetName(mapping),
           version: mapping.resolvedVersion,
         },
         actual: {
@@ -103,7 +104,7 @@ export class PackageInstaller {
       }
       return this.verifyInstalledVersion(
         location.path,
-        mapping.originalName,
+        aliasTargetName(mapping),
         mapping.resolvedVersion,
       );
     };
