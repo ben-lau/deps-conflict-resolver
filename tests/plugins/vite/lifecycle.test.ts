@@ -698,16 +698,18 @@ describe('Vite final configuration', () => {
     );
     expect(optimized.version).toBe('from-importer');
   });
-  it('honors the host log level during plugin preparation', async () => {
+  it('honors the host log level during preparation and pre-bundling', async () => {
     const root = fixture('2.7.16');
     const logs = (['log', 'info', 'warn', 'debug'] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => undefined),
     );
-    await resolveConfig(
+    const config = await resolveConfig(
       {
         root,
         configFile: false,
         logLevel: 'silent',
+        customLogger: createLogger('info'),
+        optimizeDeps: { include: ['legacy'], noDiscovery: true },
         plugins: [
           plugin({
             dependencies: ['legacy'],
@@ -719,6 +721,7 @@ describe('Vite final configuration', () => {
       },
       'serve',
     );
+    await optimizeDeps(config, true);
     const messages = logs.flatMap(({ mock }) => mock.calls.map(([message]) => String(message)));
     expect(messages.filter((message) => message.includes('deps-conflict-resolver'))).toEqual([]);
   });

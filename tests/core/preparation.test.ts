@@ -17,7 +17,7 @@ import { getProjectPreparation, withProjectPreparation } from '../../src/core/pr
 import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
 import { clearPackageJsonCache } from '../../src/utils/fs';
-import { resetGlobalLogLevel } from '../../src/utils/logger';
+import { LogLevel, withLogLevel } from '../../src/utils/logger';
 import type { PackageJson } from '../../src/types';
 
 const roots: string[] = [];
@@ -78,10 +78,33 @@ afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
   vi.restoreAllMocks();
   clearPackageJsonCache();
-  resetGlobalLogLevel();
 });
 
 describe('project preparation and published rules', () => {
+  it('refreshes an observing resolver with its own logging policy', async () => {
+    const { root, options } = fixture();
+    const readerLog = vi.fn();
+    const writerLog = vi.fn();
+    const reader = await withLogLevel(
+      LogLevel.ALL,
+      () => createResolver({ ...options, offline: true, strict: false }),
+      readerLog,
+    );
+    readerLog.mockClear();
+
+    await withLogLevel(
+      LogLevel.ALL,
+      () => withProjectPreparation(getProjectPreparation(root), async (changed) => changed()),
+      writerLog,
+    );
+
+    expect(reader.getTimings().counts.analysisPasses).toBe(2);
+    expect(readerLog).toHaveBeenCalledWith(
+      'debug',
+      expect.stringContaining('Starting dependency analysis...'),
+    );
+    expect(writerLog).not.toHaveBeenCalled();
+  });
   it('reports a failed explicit refresh and refuses to resolve to a removed alias', async () => {
     const { root, options, install, fetch } = fixture();
     const alias = join(root, 'node_modules/vue2');

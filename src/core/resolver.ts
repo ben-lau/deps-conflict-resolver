@@ -10,7 +10,7 @@ import type {
   InstallReport,
 } from '../types/index';
 import { DEFAULT_NPM_REGISTRY } from '../constants';
-import { createLogger, LogLevel } from '../utils/logger';
+import { bindLogScope, createLogger, withResolverLogging } from '../utils/logger';
 import {
   clearPackageJsonCache,
   createFileSystemCache,
@@ -207,8 +207,10 @@ export class DepsConflictResolver {
   private tracksPackageLookups = false;
   private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
+  private readonly refreshObservedSnapshot = () =>
+    this.withPreparationContext(() => this.refreshSnapshot());
   private readonly observer: PreparationObserver = {
-    refresh: () => this.withPreparationCache(() => this.refreshSnapshot()),
+    refresh: this.refreshObservedSnapshot,
   };
 
   readonly [buildAccess]: ResolverBuild = {
@@ -245,11 +247,6 @@ export class DepsConflictResolver {
     assertSupportedOptions(userOptions);
     this.userOptions = userOptions;
     this.hooks = hooks;
-
-    // 设置日志级别（如果用户已指定）
-    if (userOptions.debug) {
-      logger.setLevel(LogLevel.ALL);
-    }
   }
 
   /**
@@ -322,7 +319,7 @@ export class DepsConflictResolver {
 
     const inputs = watch?.inputs;
     const initialize = () => this.initializeGeneration(watch);
-    const initialization = (this.initializationPromise ??= this.withPreparationCache(() =>
+    const initialization = (this.initializationPromise ??= this.withPreparationContext(() =>
       inputs ? inputs.record(initialize) : initialize(),
     ));
     try {
@@ -382,7 +379,7 @@ export class DepsConflictResolver {
       await this.initializePreparation(capture);
     } catch (error) {
       const requestedRoot = resolvePath(this.userOptions.projectRoot ?? process.cwd());
-      this.withPreparationCache(() =>
+      this.withPreparationContext(() =>
         this.watch.recover(requestedRoot, previousFiles, capture.recoveryFiles),
       );
       throw error;
@@ -458,8 +455,10 @@ export class DepsConflictResolver {
     this.installer = null;
   }
 
-  private withPreparationCache<T>(task: () => T): T {
-    return withoutDependencyInputs(() => withFileSystemCache(this.fileSystemCache, task));
+  private withPreparationContext<T>(task: () => T): T {
+    return withResolverLogging(this.userOptions.debug, () =>
+      withoutDependencyInputs(() => withFileSystemCache(this.fileSystemCache, task)),
+    );
   }
 
   private async initializeGeneration(watch?: WatchCapture): Promise<void> {
@@ -490,11 +489,6 @@ export class DepsConflictResolver {
     this.options = await this.metrics.measureAsync('environment', () =>
       this.resolveOptions(this.userOptions, physicalRoot, environment),
     );
-
-    // 设置日志级别
-    if (this.options.debug) {
-      logger.setLevel(LogLevel.ALL);
-    }
 
     // 初始化子模块
     this.draft.matcher = createAliasManager(this.options, this.fileSystemCache);
@@ -659,7 +653,7 @@ export class DepsConflictResolver {
    * 这样可以避免"什么依赖都自动安装"的问题，用户可以根据警告自行决定是否安装缺失的依赖
    */
   installDependencies(): Promise<void> {
-    return (this.installationPromise ??= this.withPreparationCache(() =>
+    return (this.installationPromise ??= this.withPreparationContext(() =>
       this.prepareInstallation(),
     ).finally(() => {
       this.installationPromise = null;
@@ -883,6 +877,8 @@ export class DepsConflictResolver {
   private observeSnapshot(): void {
     this.initialReplanNeeded = false;
     if (!this.snapshotObserver) {
+      // A writer can refresh this resolver from another entry point's scope.
+      this.observer.refresh = bindLogScope(this.refreshObservedSnapshot);
       this.snapshotObserver = new WeakRef(this.observer);
       this.preparation!.observers.add(this.snapshotObserver);
     }

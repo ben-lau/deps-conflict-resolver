@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger, LogLevel, createLogger, resetGlobalLogLevel } from '../../src/utils/logger';
+import { Logger, LogLevel, createLogger, withLogLevel } from '../../src/utils/logger';
 
 describe('Logger', () => {
   type ConsoleSpy = ReturnType<typeof vi.spyOn>;
@@ -12,7 +12,6 @@ describe('Logger', () => {
   };
 
   beforeEach(() => {
-    resetGlobalLogLevel();
     consoleSpy = {
       debug: vi.spyOn(console, 'debug').mockImplementation(() => {}),
       info: vi.spyOn(console, 'info').mockImplementation(() => {}),
@@ -50,17 +49,18 @@ describe('Logger', () => {
     );
   });
 
-  describe('setLevel', () => {
-    it('should dynamically change log level', () => {
-      const log = new Logger({ level: LogLevel.INFO });
+  it('applies a scoped log level for the duration of the operation', () => {
+    const log = new Logger();
+    withLogLevel(LogLevel.DEBUG, () => log.debug('in scope'));
+    log.debug('outside scope');
+    expect(consoleSpy.debug).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'in scope');
+  });
 
-      log.debug('test');
-      expect(consoleSpy.debug).not.toHaveBeenCalled();
-
-      log.setLevel(LogLevel.DEBUG);
-      log.debug('test');
-      expect(consoleSpy.debug).toHaveBeenCalled();
-    });
+  it('keeps a bound runtime warning silent outside its original scope', () => {
+    const log = new Logger();
+    const warn = withLogLevel(LogLevel.SILENT, () => log.bindWarning());
+    warn('bound warning');
+    expect(consoleSpy.warn).not.toHaveBeenCalled();
   });
 
   describe('log formatting', () => {
@@ -77,7 +77,6 @@ describe('Logger', () => {
 
 describe('createLogger', () => {
   it('should create logger with correct debug level based on flag', () => {
-    resetGlobalLogLevel();
     const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 
     // debug=true 时应该输出 debug 日志

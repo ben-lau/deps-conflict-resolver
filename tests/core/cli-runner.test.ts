@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runCli } from '../../src/core/cli-runner';
 import { createResolver } from '../../src/index';
-import { LogLevel, resetGlobalLogLevel, withLogLevel } from '../../src/utils/logger';
+import { LogLevel, withLogLevel } from '../../src/utils/logger';
 import { clearPackageJsonCache } from '../../src/utils/fs';
 import { mockRegistry } from '../support/registry';
 import * as packageManager from '../../src/core/package-manager-adapter';
@@ -63,7 +63,6 @@ describe('doctor and prepare commands', () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
-    resetGlobalLogLevel();
     clearPackageJsonCache();
     vi.restoreAllMocks();
   });
