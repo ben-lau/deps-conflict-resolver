@@ -23,6 +23,11 @@ export function compare(v1: string, v2: string): -1 | 0 | 1 {
   }
 }
 
+export function matchesExactVersion(installedVersion: string, expectedVersion: string): boolean {
+  const installed = semver.clean(installedVersion);
+  return installed !== null && installed === semver.clean(expectedVersion);
+}
+
 /**
  * 找出满足所有版本范围的版本（交集）
  * @param versions 可用版本列表

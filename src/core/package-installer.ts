@@ -2,7 +2,7 @@ import type { AliasMapping, ResolvedOptions, InstallReport } from '../types/inde
 import { createLogger } from '../utils/logger';
 import { fileExists, readPackageJsonCached, clearPackageJsonCache } from '../utils/fs';
 import { join } from 'path';
-import semver from 'semver';
+import { matchesExactVersion } from '../utils/semver';
 import {
   createPackageManagerAdapter,
   installTimeoutMessage,
@@ -239,9 +239,7 @@ export class PackageInstaller {
       }
 
       // 检查版本是否匹配（使用 semver 等价比较，容忍 v1.0.0 vs 1.0.0 等格式差异）
-      const installedClean = semver.clean(pkgJson.version ?? '');
-      const expectedClean = semver.clean(expectedVersion);
-      if (!installedClean || !expectedClean || installedClean !== expectedClean) {
+      if (!matchesExactVersion(pkgJson.version ?? '', expectedVersion)) {
         logger.debug(
           `Version mismatch: expected ${expectedVersion}, got ${pkgJson.version ?? 'unknown'}`,
         );

@@ -1,9 +1,14 @@
 import { join } from 'node:path';
 import type { AliasMapping, PackageJson, ResolvedOptions, ResolverDiagnostic } from '../types';
-import { observedDirectoryEntry } from '../utils/dependency-inputs';
+import { observedDirectoryEntry, observedLookupManifest } from '../utils/dependency-inputs';
 import { canonicalPath, fileExists, findPackagePath, readPackageJsonCached } from '../utils/fs';
 import { createLogger } from '../utils/logger';
-import { compare, createAliasInstallSpec, generateAliasName } from '../utils/semver';
+import {
+  compare,
+  createAliasInstallSpec,
+  generateAliasName,
+  matchesExactVersion,
+} from '../utils/semver';
 import { parseNpmAlias } from '../utils/version-spec';
 import type { WorkspaceDetector } from './workspace-detector';
 
@@ -12,6 +17,10 @@ const logger = createLogger('dependency-analyzer');
 interface AliasSlot {
   path: string;
   accessError?: string;
+}
+
+interface OccupiedAliasSlot {
+  visibleManifest: PackageJson | null;
 }
 
 function findLocalAliasSlot(aliasName: string, directory: string): AliasSlot | undefined {
@@ -63,7 +72,7 @@ export class InstalledAliasInventory {
   private readonly reservedNames: ReadonlySet<string>;
   private readonly hostAliases = new Map<string, string[]>();
   private readonly discovered = new Map<string, AliasDiscovery>();
-  private readonly occupiedNames = new Map<string, boolean>();
+  private readonly occupiedSlots = new Map<string, OccupiedAliasSlot | null>();
 
   constructor(
     private readonly options: Pick<ResolvedOptions, 'projectRoot' | 'aliasPrefix'>,
@@ -140,6 +149,7 @@ export class InstalledAliasInventory {
     pendingNames: ReadonlySet<string>,
   ): { aliasName: string; installSpec: string } {
     const aliasName = this.uniqueAliasName(packageName, version, pendingNames);
+    // The installer verifies matching undeclared aliases before reanalysis.
     return { aliasName, installSpec: createAliasInstallSpec(aliasName, packageName, version) };
   }
 
@@ -232,7 +242,8 @@ export class InstalledAliasInventory {
   ): string {
     const prefix = this.options.aliasPrefix;
     const baseName = prefix + generateAliasName(packageName, version);
-    const reserved = (name: string) => pendingNames.has(name) || this.isReserved(name);
+    const reserved = (name: string) =>
+      pendingNames.has(name) || this.isReserved(name, packageName, version);
     if (!reserved(baseName)) return baseName;
 
     const versionSuffix = version.toLowerCase().replace(/[^a-z0-9-]/g, '-');
@@ -244,22 +255,39 @@ export class InstalledAliasInventory {
     return `${baseName}-${counter}`;
   }
 
-  private isReserved(name: string): boolean {
+  private isReserved(name: string, packageName: string, version: string): boolean {
     if (this.reservedNames.has(name)) return true;
-    const cached = this.occupiedNames.get(name);
+    const occupied = this.findOccupiedSlot(name);
+    if (!occupied) return false;
+    const { visibleManifest } = occupied;
+    return (
+      visibleManifest?.name !== packageName ||
+      typeof visibleManifest.version !== 'string' ||
+      !matchesExactVersion(visibleManifest.version, version)
+    );
+  }
+
+  private findOccupiedSlot(name: string): OccupiedAliasSlot | null {
+    const cached = this.occupiedSlots.get(name);
     if (cached !== undefined) return cached;
     const host = this.options.projectRoot;
     const local = findAliasInstallLocation(name, host);
-    const hasLocalSlot = local !== undefined && local.accessError === undefined;
-    const workspace =
-      !hasLocalSlot && this.workspaceRoot && this.workspaceRoot !== host
-        ? findLocalAliasSlot(name, this.workspaceRoot)
-        : undefined;
+    let slot: OccupiedAliasSlot | null = null;
+    if (local && local.accessError === undefined) {
+      const manifestPath = join(local.path, 'package.json');
+      let visibleManifest: PackageJson | null = null;
+      if (observedLookupManifest(manifestPath)) {
+        this.watchFiles.add(manifestPath);
+        visibleManifest = readPackageJsonCached(local.path);
+      }
+      slot = { visibleManifest };
+    } else if (this.workspaceRoot && this.workspaceRoot !== host) {
+      const workspace = findLocalAliasSlot(name, this.workspaceRoot);
+      if (workspace && workspace.accessError === undefined) slot = { visibleManifest: null };
+    }
     // Inaccessible slots still fail installation preflight. Treating every
     // unreadable name as occupied here could make suffix selection unbounded.
-    const occupied =
-      hasLocalSlot || (workspace !== undefined && workspace.accessError === undefined);
-    this.occupiedNames.set(name, occupied);
-    return occupied;
+    this.occupiedSlots.set(name, slot);
+    return slot;
   }
 }
