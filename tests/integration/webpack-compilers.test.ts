@@ -166,11 +166,19 @@ it('uses the explicit project root and exposes its analysis and aliases on a sin
 
 function startWatch(compiler: webpack.Compiler) {
   const events = new EventEmitter();
-  const changedFiles = new WeakMap<webpack.Compilation, Set<string>>();
-  compiler.hooks.thisCompilation.tap('RecordWatchInputs', (compilation) => {
-    changedFiles.set(compilation, new Set(compiler.modifiedFiles));
+  const buildInputs = new WeakMap<webpack.Compilation, { files: Set<string>; revision: number }>();
+  let editRevision = 0;
+  let buildRevision = 0;
+  compiler.hooks.watchRun.tap({ name: 'RecordWatchInputs', stage: -Infinity }, () => {
+    buildRevision = editRevision;
   });
-  const next = async (file?: string) => {
+  compiler.hooks.thisCompilation.tap('RecordWatchInputs', (compilation) => {
+    buildInputs.set(compilation, {
+      files: new Set(compiler.modifiedFiles),
+      revision: buildRevision,
+    });
+  });
+  const next = async (file?: string, revision = 0) => {
     const signal = AbortSignal.timeout(4_000);
     for (;;) {
       const [error, stats] = (await once(events, 'build', { signal })) as [
@@ -179,15 +187,20 @@ function startWatch(compiler: webpack.Compiler) {
       ];
       if (error || !stats) throw error ?? new Error('Missing watch compilation stats');
       expectSuccessful(stats);
-      // An earlier poll may have queued a build before the file changed.
-      if (!file || changedFiles.get(stats.compilation)?.has(file)) return stats;
+      const inputs = buildInputs.get(stats.compilation);
+      // An earlier build can report the same file and finish after the edit.
+      if (!file || (inputs && inputs.revision >= revision && inputs.files.has(file))) return stats;
     }
   };
   const watching = compiler.watch({ aggregateTimeout: 20, poll: 30 }, (error, stats) =>
     events.emit('build', error, stats),
   );
   if (!watching) throw new Error('Webpack did not start watching');
-  return { initial: next(), next, watching };
+  const afterEdit = (file: string, edit: () => void) => {
+    edit();
+    return next(file, ++editRevision);
+  };
+  return { initial: next(), afterEdit, watching };
 }
 
 function close(compiler: webpack.Compiler | webpack.Watching) {
@@ -224,16 +237,15 @@ it('refreshes and closes one watch while another keeps its subscriptions and cac
 
     // Let Watchpack establish its timestamp baseline before editing a manifest.
     await setTimeout(100);
-    const refreshed = firstWatch.next(join(first, 'node_modules', 'legacy', 'package.json'));
-    setLegacyPeer(first, '^3');
-    await refreshed;
+    const firstManifest = join(first, 'node_modules', 'legacy', 'package.json');
+    await firstWatch.afterEdit(firstManifest, () => setLegacyPeer(first, '^3'));
     expect(readBundle(first)).toEqual({ host: '3.1.0', legacy: '3.1.0' });
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '2.7.17' });
 
     const entry = join(second, 'entry.cjs');
-    const sourceBuild = secondWatch.next(entry);
-    writeFileSync(entry, entrySource + '\nmodule.exports.edited = true;');
-    const stats = await sourceBuild;
+    const stats = await secondWatch.afterEdit(entry, () =>
+      writeFileSync(entry, entrySource + '\nmodule.exports.edited = true;'),
+    );
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '2.7.17', edited: true });
     const modules = stats.toJson({ all: false, modules: true, cachedModules: true }).modules;
     expect(modules?.find(({ name }) => name === './node_modules/legacy/index.js')?.built).toBe(
@@ -242,11 +254,8 @@ it('refreshes and closes one watch while another keeps its subscriptions and cac
 
     await close(firstWatch.watching);
     await setTimeout(100);
-    const secondRefreshed = secondWatch.next(
-      join(second, 'node_modules', 'legacy', 'package.json'),
-    );
-    setLegacyPeer(second, '^3');
-    await secondRefreshed;
+    const secondManifest = join(second, 'node_modules', 'legacy', 'package.json');
+    await secondWatch.afterEdit(secondManifest, () => setLegacyPeer(second, '^3'));
     expect(readBundle(second)).toEqual({ host: '3.2.0', legacy: '3.2.0', edited: true });
   } finally {
     await Promise.all([close(firstCompiler), close(secondCompiler)]);
