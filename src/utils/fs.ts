@@ -171,6 +171,18 @@ export function readPackageJsonCached(dir: string, cache?: FileSystemCache): Pac
   return result;
 }
 
+/** Read the manifest visible from an importer and track the physical file for watch. */
+export function readVisiblePackageJson(
+  packageName: string,
+  baseDir: string,
+  watchFiles: Set<string>,
+): PackageJson | null {
+  const packagePath = findPackagePath(packageName, baseDir);
+  if (!packagePath) return null;
+  watchFiles.add(join(canonicalPath(packagePath), 'package.json'));
+  return readPackageJsonCached(packagePath);
+}
+
 /**
  * 查找项目根目录（通过向上查找 package.json）
  */
