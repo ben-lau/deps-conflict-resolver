@@ -228,7 +228,7 @@ async function bundle(
 async function webpackBundle(
   app: string,
   options: PluginConfig,
-  config: Pick<webpack.Configuration, 'resolve' | 'externals'>,
+  config: Pick<webpack.Configuration, 'resolve' | 'externals' | 'plugins'>,
 ): Promise<unknown> {
   const outDir = join(app, 'dist');
   const compiler = webpack({
@@ -238,7 +238,7 @@ async function webpackBundle(
     entry: './entry.cjs',
     ...config,
     output: { path: outDir, filename: 'entry.cjs', library: { type: 'commonjs2' } },
-    plugins: [new DepsConflictResolverWebpackPlugin(options)],
+    plugins: [new DepsConflictResolverWebpackPlugin(options), ...(config.plugins ?? [])],
   });
   try {
     const stats = await new Promise<webpack.Stats>((resolve, reject) => {
@@ -303,6 +303,34 @@ describe('webpack ignored aliases', () => {
     );
     await expect(compilation).rejects.toThrow(join(app, '../packages/legacy/index.js'));
     expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+  });
+
+  it.each(['ignored by a plugin', 'missing an optional export'])(
+    'allows a fallback when an automatic redirect is %s',
+    async (scenario) => {
+      const ignored = scenario === 'ignored by a plugin';
+      const app = fixture(true, '');
+      const request = ignored ? 'vue' : 'vue/absent';
+      writeFileSync(
+        join(app, '../packages/legacy/index.js'),
+        `try { exports.version = require('${request}').version; } catch { exports.version = 'fallback'; }`,
+      );
+
+      await expect(
+        webpackBundle(app, options, {
+          plugins: ignored ? [new webpack.IgnorePlugin({ resourceRegExp: /^vue2$/ })] : [],
+        }),
+      ).resolves.toBe('fallback');
+    },
+  );
+
+  it('reports only the webpack error for a missing required export', async () => {
+    const app = fixture(true, '/absent');
+    const compilation = webpackBundle(app, options, {});
+
+    await expect(compilation).rejects.toThrow(/Module not found:.*absent/s);
+    await expect(compilation).rejects.not.toThrow(/PEER_PROVIDER_MISMATCH/);
+    expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(true);
   });
 
   it('allows an explicit hook to redirect to an ignored module', async () => {

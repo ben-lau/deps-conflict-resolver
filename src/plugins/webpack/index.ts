@@ -328,13 +328,11 @@ class CompilerResolution {
           if (!alias) continue;
           const dependency = dependencies[0];
           const module = dependency && compilation.moduleGraph.getModule(dependency);
+          // Native resolution errors and explicit ignores do not select a provider.
+          if (!module) continue;
           // Explicit externals delegate loading to the runtime.
           if (ExternalModule && module instanceof ExternalModule) continue;
-          verifyAlias(
-            factory,
-            alias,
-            (module as NormalModule | undefined)?.resource ?? module?.identifier(),
-          );
+          verifyAlias(factory, alias, (module as NormalModule).resource ?? module.identifier());
         }
       }
       pendingChecks.delete(factory);
