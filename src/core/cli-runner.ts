@@ -5,7 +5,7 @@ import { findPackagePath, findProjectRoot, readPackageJsonCached } from '../util
 import { LogLevel, withLogLevel } from '../utils/logger';
 import { ResolutionError } from './resolution-error';
 import { loadCliConfig } from './cli-config';
-import { diagnoseNextSteps, findSourceHints, suggestEntryPackages } from './cli-advice';
+import { diagnoseNextSteps, suggestEntryPackages } from './cli-advice';
 import type { DepsConflictResolverOptions } from '../types';
 
 interface CliOutput {
@@ -29,8 +29,6 @@ const HELP = [
   '  --strict                      Return exit code 1 for unresolved conditions',
   '  --json                        Emit a machine-readable report',
   '  --timings                     Include preparation durations and filesystem counts',
-  '  --write-plan                  Save a verified offline plan (prepare only)',
-  '  --source-hints                Check for Vue 2 patterns in installed entries (doctor)',
   '  --write-config <file.json>    Write the proposed JSON configuration (init only)',
   '  --help                        Show this help',
   '',
@@ -49,7 +47,6 @@ export async function runCli(
 ): Promise<number> {
   const json = argv.includes('--json');
   const timings = argv.includes('--timings');
-  const writePlan = argv.includes('--write-plan');
   try {
     if (argv.length === 0 || argv.includes('--help')) {
       output.stdout(HELP);
@@ -59,20 +56,13 @@ export async function runCli(
     if (command !== 'doctor' && command !== 'init' && command !== 'prepare') {
       throw new Error('Unknown command: ' + command + '\n' + HELP);
     }
-    if (writePlan && command !== 'prepare') throw new Error('--write-plan requires prepare');
     const overrides: Partial<DepsConflictResolverOptions> = {};
     let configFile: string | undefined;
     let outputConfig: string | undefined;
-    let sourceHints = command === 'init';
     const packages: string[] = [];
     for (let index = 0; index < args.length; index++) {
       const arg = args[index]!;
-      if (arg === '--json' || arg === '--timings' || arg === '--write-plan') continue;
-      if (arg === '--source-hints') {
-        if (command === 'prepare') throw new Error('--source-hints requires doctor or init');
-        sourceHints = true;
-        continue;
-      }
+      if (arg === '--json' || arg === '--timings') continue;
       if (arg === '--offline') {
         overrides.offline = true;
         continue;
@@ -135,7 +125,7 @@ export async function runCli(
       ),
     ];
 
-    const offline = command === 'init' || options.offline === true || options.preparedPlan === true;
+    const offline = command === 'init' || options.offline === true;
     const resolver = new DepsConflictResolver({
       ...options,
       projectRoot,
@@ -144,18 +134,12 @@ export async function runCli(
       offline,
       strict: command === 'prepare' && strictMode,
       autoInstall: command === 'prepare',
-      preparedPlan: false,
     });
     const build = getResolverBuild(resolver);
-    let plan: Awaited<ReturnType<typeof build.savePreparedPlan>>;
     let failure: ResolutionError['preparation'];
     try {
       // Keep CLI output machine-readable without silencing other resolvers.
-      if (offline && writePlan) {
-        plan = await withLogLevel(LogLevel.SILENT, () => build.initializeAndSavePreparedPlan());
-      } else {
-        await withLogLevel(LogLevel.SILENT, () => resolver.initialize());
-      }
+      await withLogLevel(LogLevel.SILENT, () => resolver.initialize());
     } catch (error) {
       if (!(error instanceof ResolutionError) || !error.preparation) throw error;
       failure = error.preparation;
@@ -184,15 +168,6 @@ export async function runCli(
         flag: 'wx',
       });
     }
-    const hints = sourceHints ? await findSourceHints(projectRoot, dependencies) : [];
-    if (!offline && writePlan && !diagnostics.some(({ severity }) => severity === 'error')) {
-      try {
-        plan = await withLogLevel(LogLevel.SILENT, () => build.savePreparedPlan());
-      } catch (error) {
-        if (!(error instanceof ResolutionError)) throw error;
-        plan = { failure: { code: 'PLAN_VERIFICATION_FAILED', message: error.message } };
-      }
-    }
     const report = {
       schemaVersion: 1,
       command,
@@ -205,9 +180,6 @@ export async function runCli(
       actions: diagnoseNextSteps(diagnostics),
       installation: failure ? failure.installation : resolver.getInstallResult(),
       ...(timings && { timings: resolver.getTimings() }),
-      ...(plan?.file && { preparedPlan: plan.file }),
-      ...(plan?.failure && { planFailure: plan.failure }),
-      ...(sourceHints && { sourceHints: hints }),
       ...(suggestedConfig && { suggestedConfig }),
       ...(writtenConfig && { configFile: writtenConfig }),
     };
@@ -244,10 +216,6 @@ export async function runCli(
           '  ' + action.packageName + ' [' + action.code + '] ' + action.message + '\n',
         );
       }
-      for (const hint of hints) {
-        output.stdout('  ' + hint.packageName + ' ' + hint.message + '\n');
-        output.stdout(JSON.stringify(hint.config, null, 2) + '\n');
-      }
       if (suggestedConfig) {
         if (writtenConfig) output.stdout('Wrote resolver options to ' + writtenConfig + '\n');
         else
@@ -255,23 +223,17 @@ export async function runCli(
             'Suggested resolver options\n' + JSON.stringify(suggestedConfig, null, 2) + '\n',
           );
         output.stdout(
-          'Run deps-conflict-resolver prepare --config <options.json> --strict --write-plan, then import the same options in the bundler with preparedPlan: true and strict: true.\n',
+          'Run deps-conflict-resolver prepare --config <options.json> --strict, then use the same options in the bundler with offline: true and strict: true.\n',
         );
       } else if (command === 'init') {
         output.stdout(
-          hints.length
-            ? 'Review the suggested source overrides and save confirmed settings before running prepare --config.\n'
-            : 'No dependency conflicts requiring a resolver configuration were identified.\n',
+          'No dependency conflicts requiring a resolver configuration were identified.\n',
         );
       }
       if (report.timings) output.stdout(JSON.stringify(report.timings, null, 2) + '\n');
-      if (plan?.file) output.stdout('Saved dependency plan to ' + plan.file + '\n');
-      if (plan?.failure)
-        output.stderr('[' + plan.failure.code + '] ' + plan.failure.message + '\n');
     }
-    return plan?.failure ||
-      (diagnostics.some((diagnostic) => diagnostic.severity === 'error') &&
-        (strictMode || command === 'prepare'))
+    return (strictMode || command === 'prepare') &&
+      diagnostics.some((diagnostic) => diagnostic.severity === 'error')
       ? 1
       : 0;
   } catch (error) {

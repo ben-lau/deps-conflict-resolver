@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, promises, readFileSync, realpathSync, statSync } from 'node:fs';
 import { directPathMatches } from './dependency-input-paths';
-import { dirname, isAbsolute } from 'node:path';
 
 type Value = string | boolean | undefined;
 type Probe = (path: string) => Value;
@@ -19,17 +18,11 @@ export interface PackageLookupChange {
 
 const recording = new AsyncLocalStorage<DependencyInputs>();
 const WATCH_INPUT_LIMIT = 65_536;
-const PLAN_INPUT_LIMIT = 196_608;
 
 export class DependencyInputs {
   private values = new Map<Probe, Map<string, Value>>();
   private size = 0;
-  private invalidatedBy?: 'limit' | 'changed' | 'external';
-  readonly limit: number;
-
-  constructor(use: 'watch' | 'plan' = 'watch') {
-    this.limit = use === 'plan' ? PLAN_INPUT_LIMIT : WATCH_INPUT_LIMIT;
-  }
+  private invalidated = false;
 
   record<T>(task: () => T): T {
     return recording.run(this, task);
@@ -40,87 +33,20 @@ export class DependencyInputs {
     let values = this.values.get(probe);
     if (!values) this.values.set(probe, (values = new Map()));
     if (values.has(path)) {
-      if (values.get(path) !== value) this.invalidate('changed');
+      if (values.get(path) !== value) this.invalidate();
       return;
     }
-    if (++this.size > this.limit) this.invalidate('limit');
+    if (++this.size > WATCH_INPUT_LIMIT) this.invalidate();
     else values.set(path, value);
   }
 
-  invalidate(reason: NonNullable<DependencyInputs['invalidatedBy']> = 'external'): void {
-    this.invalidatedBy ??= reason;
+  invalidate(): void {
+    this.invalidated = true;
     this.values.clear();
   }
 
   get reusable(): boolean {
-    return this.invalidatedBy === undefined;
-  }
-
-  get observationCount(): number {
-    return this.size;
-  }
-
-  get atCapacity(): boolean {
-    return this.invalidatedBy === 'limit';
-  }
-
-  merge(other: DependencyInputs): void {
-    for (const [probe, values] of other.values) {
-      for (const [path, value] of values) this.add(probe, path, value);
-    }
-  }
-
-  packageLookups(): PackageLookups {
-    const lookups: PackageLookups = { paths: new Map(), missing: new Map() };
-    for (const [directory, found] of this.values.get(isLookupDirectory) ?? []) {
-      if (found === false) lookups.missing.set(directory, 'directory');
-    }
-    const realpaths = this.values.get(realPath);
-    for (const [manifest, found] of this.values.get(isLookupManifest) ?? []) {
-      if (found === false) lookups.missing.set(manifest, 'manifest');
-      else if (found === true) {
-        const slot = dirname(manifest);
-        const resolved = realpaths?.get(slot);
-        if (typeof resolved === 'string') lookups.paths.set(slot, resolved);
-      }
-    }
-    return lookups;
-  }
-
-  serialize(): unknown {
-    if (!this.reusable) return undefined;
-    return Object.entries(probes).flatMap(([name, probe]) => {
-      const values = this.values.get(probe);
-      return values ? [[name, [...values].map(([path, value]) => [path, value ?? null])]] : [];
-    });
-  }
-
-  static deserialize(data: unknown): DependencyInputs | undefined {
-    if (!Array.isArray(data) || data.length === 0) return undefined;
-    const inputs = new DependencyInputs('plan');
-    const seen = new Set<string>();
-    let count = 0;
-    for (const group of data) {
-      if (!Array.isArray(group) || group.length !== 2) return undefined;
-      const [name, values] = group;
-      if (typeof name !== 'string' || !Object.hasOwn(probes, name) || seen.has(name))
-        return undefined;
-      if (!Array.isArray(values)) return undefined;
-      seen.add(name);
-      const probe = probes[name as keyof typeof probes];
-      for (const entry of values) {
-        if (!Array.isArray(entry) || entry.length !== 2 || ++count > inputs.limit) return undefined;
-        const [path, value] = entry;
-        if (
-          typeof path !== 'string' ||
-          !isAbsolute(path) ||
-          !(value === null || typeof value === 'string' || typeof value === 'boolean')
-        )
-          return undefined;
-        inputs.add(probe, path, value ?? undefined);
-      }
-    }
-    return count > 0 && inputs.reusable ? inputs : undefined;
+    return !this.invalidated;
   }
 
   includes(path: string): boolean {
@@ -322,15 +248,3 @@ export function observeLockfile(path: string): boolean {
     return false;
   }
 }
-
-const probes = {
-  exists: existsSync,
-  lookupDirectory: isLookupDirectory,
-  lookupManifest: isLookupManifest,
-  realpath: realPath,
-  textHash: hashFile,
-  regularFileHash: hashRegularFile,
-  file: isFile,
-  regularFile: isRegularFile,
-  metadata: fileMetadata,
-};

@@ -608,7 +608,7 @@ try {
   link(join(watchRoot, 'linked'), join(watchRoot, 'node_modules/legacy'));
   writeFileSync(join(watchRoot, 'linked/index.js'), 'export { version } from "vue";');
   writeFileSync(join(watchRoot, 'entry.mjs'), 'export { version } from "legacy";');
-  const watchConfig = (preparedPlan = false) => ({
+  const watchConfig = () => ({
     root: watchRoot,
     configFile: false,
     logLevel: 'silent',
@@ -617,8 +617,6 @@ try {
         dependencies: ['legacy'],
         offline: true,
         strict,
-        preparedPlan,
-        debug: preparedPlan,
       }),
     ],
     build: {
@@ -787,31 +785,16 @@ try {
     dependencies: { 'watch-child': '1' },
   });
   writeFileSync(linkedEntry, 'export { version } from "watch-child";');
-  const plan = JSON.parse(
+  const preparation = JSON.parse(
     execFileSync(
       process.execPath,
-      [
-        join(pluginRoot, 'dist/cli.js'),
-        'prepare',
-        'legacy',
-        '--offline',
-        '--strict',
-        '--write-plan',
-        '--json',
-      ],
+      [join(pluginRoot, 'dist/cli.js'), 'prepare', 'legacy', '--offline', '--strict', '--json'],
       { cwd: watchRoot, encoding: 'utf8' },
     ),
   );
-  assert(plan.preparedPlan);
-  const prepared = watchConfig(true);
-  let planHit = false;
-  prepared.logLevel = 'info';
-  prepared.customLogger = vite.createLogger('silent');
-  prepared.customLogger.info = (message) => {
-    if (/planHits: 1\b/.test(message)) planHit = true;
-  };
+  assert(preparation.activeAliases.some(({ aliasName }) => aliasName === 'vue2'));
   retargetedProviders.transitive = await verifyRelink(
-    prepared,
+    watchConfig(),
     'original-child:2.7.16',
     'new-child:2.7.16',
     () => {
@@ -819,7 +802,6 @@ try {
       writeFileSync(join(watchRoot, 'entry.mjs'), 'export { version } from "legacy"; // changed');
     },
   );
-  assert(planHit, 'The offline plan did not hit');
   writeFileSync(linkedEntry, 'export { version } from "vue";');
   peer('^2');
 
