@@ -214,9 +214,14 @@ export function observedLookupDirectory(path: string): boolean {
   }
 }
 
-export function observedLookupManifest(path: string): boolean {
+export function observedLookupManifest(
+  path: string,
+  remember?: (exists: boolean) => void,
+): boolean {
   try {
-    return observe(path, isLookupManifest);
+    const exists = observe(path, isLookupManifest);
+    remember?.(exists);
+    return exists;
   } catch {
     // Preserve a known nearest manifest even if following its link fails.
     // If an ancestor is inaccessible, lstat cannot confirm the entry either.

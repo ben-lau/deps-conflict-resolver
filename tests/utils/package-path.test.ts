@@ -15,9 +15,12 @@ import { dirname, join } from 'node:path';
 import { DependencyInputs } from '../../src/utils/dependency-inputs';
 import {
   clearPackageJsonCache,
+  createFileSystemCache,
   findPackagePath,
+  withFileSystemCache,
   type PackageLookupTrace,
 } from '../../src/utils/fs';
+import { PreparationMetrics } from '../../src/utils/preparation-metrics';
 
 const roots: string[] = [];
 function root(): string {
@@ -145,6 +148,43 @@ it.each(['directory', 'manifest'])(
     expect(findPackagePath('provider', app)).toBe(nearer);
   },
 );
+
+it('reuses exact manifest probes across importers without losing nearer missing inputs', () => {
+  const workspace = root();
+  const host = join(workspace, 'app');
+  const a = join(host, 'modules/a');
+  const b = join(host, 'modules/b');
+  const hoisted = join(workspace, 'node_modules/provider');
+  const nearer = join(host, 'node_modules/provider');
+  for (const [directory, name] of [
+    [a, 'a'],
+    [b, 'b'],
+    [hoisted, 'provider'],
+  ] as const) {
+    pkg(directory, { name });
+  }
+  mkdirSync(nearer, { recursive: true });
+  const observations = new DependencyInputs();
+  const metrics = new PreparationMetrics();
+  const cache = createFileSystemCache(metrics);
+  const traces = [a, b].map(() => ({ missing: new Map<string, string>() }));
+
+  withFileSystemCache(cache, () =>
+    observations.record(() => {
+      expect(findPackagePath('provider', a, undefined, traces[0])).toBe(hoisted);
+      const first = metrics.counts.lookupProbes;
+      expect(findPackagePath('provider', b, undefined, traces[1])).toBe(hoisted);
+      // The second importer only checks its own node_modules directory.
+      expect(metrics.counts.lookupProbes - first).toBe(1);
+    }),
+  );
+  const manifest = join(nearer, 'package.json');
+  expect(traces.every(({ missing }) => missing.has(manifest))).toBe(true);
+  expect(observations.matches()).toBe(true);
+  pkg(nearer, { name: 'provider' });
+  expect(observations.matches()).toBe(false);
+  expect(new DependencyInputs().record(() => findPackagePath('provider', b))).toBe(nearer);
+});
 
 it.runIf(process.platform !== 'win32')(
   'skips a looping package directory when looking for metadata',

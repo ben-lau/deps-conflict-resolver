@@ -37,6 +37,7 @@ pnpm test:coverage
 | Command               | Description                                                             |
 | --------------------- | ----------------------------------------------------------------------- |
 | pnpm test:compat:vite | Check cold optimization and SSR with actual Vue runtimes after building |
+| pnpm bench:prepare    | Compare preparation with no conflict, an installed alias, and watch     |
 | pnpm bench:resolve    | Build and benchmark a resident working set; assert zero realpath calls  |
 | pnpm bench:scale      | Compare grouping work, importer working sets, I/O counts and heap use   |
 | `pnpm build`          | Build with tsup (CJS + ESM + types)                                     |

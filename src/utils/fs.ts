@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { PackageJson } from '../types/index';
 import { LruCache } from './lru-cache';
+import { requestPackageName } from './module-request';
 import type { PreparationMetrics } from './preparation-metrics';
 import {
   currentDependencyInputs,
@@ -43,15 +44,14 @@ export function relativeWithinDirectory(root: string, directory: string): string
   return location;
 }
 
-type RequireFn = ReturnType<typeof createRequire>;
-
 export function createFileSystemCache(metrics?: PreparationMetrics) {
   return {
     metrics,
     packageJsonCache: new LruCache<string, PackageJson | null>({ maxEntries: 5000 }),
-    requireCache: new LruCache<string, RequireFn>({ maxEntries: 200 }),
+    lookupPaths: new LruCache<string, readonly string[]>({ maxEntries: 1000 }),
     packagePathCache: new LruCache<string, string | null>({ maxEntries: 20_000 }),
     lookupDirectories: new LruCache<string, boolean>({ maxEntries: 5000 }),
+    lookupManifests: new LruCache<string, boolean>({ maxEntries: 20_000 }),
     canonicalPathCache: new LruCache<string, { path: string; real: boolean }>({
       maxEntries: 20_000,
     }),
@@ -59,7 +59,6 @@ export function createFileSystemCache(metrics?: PreparationMetrics) {
 }
 
 export type FileSystemCache = ReturnType<typeof createFileSystemCache>;
-type LookupDirectoryCache = FileSystemCache['lookupDirectories'];
 
 const defaultCaches = createFileSystemCache();
 const cacheScope = new AsyncLocalStorage<{
@@ -222,7 +221,7 @@ export function findPackagePath(
   trace?: Partial<PackageLookupTrace>,
 ): string | null {
   const caches = getCaches(cache);
-  const { packagePathCache, requireCache, metrics } = caches;
+  const { packagePathCache, lookupPaths } = caches;
   const cacheKey = `${baseDir}\0${packageName}`;
   const cached = packagePathCache.get(cacheKey);
   if (cached !== undefined && !trace) {
@@ -233,27 +232,30 @@ export function findPackagePath(
   const scope = cacheScope.getStore();
   const lookups = scope?.packageLookups;
   // Directory-wide negative answers are valid for one preparation pass.
-  const lookupDirectories =
-    (currentDependencyInputs() ?? scope) ? caches.lookupDirectories : undefined;
-  let localRequire = requireCache.get(baseDir);
-  if (!localRequire) {
-    const baseUrl = pathToFileURL(join(baseDir, 'package.json')).href;
-    localRequire = createRequire(baseUrl);
-    requireCache.set(baseDir, localRequire);
-  }
+  const probes = (currentDependencyInputs() ?? scope) ? caches : undefined;
+  const sharesLookupOrder =
+    !process.versions.pnp &&
+    packageName &&
+    !packageName.includes(':') &&
+    requestPackageName(packageName) === packageName;
 
   // Node supplies the search order. Checking the current filesystem avoids
   // reusing the cached target of a removed or redirected install slot.
-  const lookupPaths = localRequire.resolve.paths(metadataRequest) ?? [];
   let visible = findSelfPackagePath(packageName, baseDir, caches);
   if (trace && visible) trace.manifest = join(visible, 'package.json');
   if (!visible) {
-    for (const directory of lookupPaths) {
+    let directories = sharesLookupOrder ? lookupPaths.get(baseDir) : undefined;
+    if (!directories) {
+      const localRequire = createRequire(pathToFileURL(join(baseDir, 'package.json')));
+      directories = localRequire.resolve.paths(metadataRequest) ?? [];
+      if (sharesLookupOrder) lookupPaths.set(baseDir, directories);
+    }
+    for (const directory of directories) {
       visible = findPackageInLookupDirectory(
         directory,
         metadataRequest,
-        lookupDirectories,
-        metrics,
+        probes,
+        caches.metrics,
         trace,
         lookups?.missing,
       );
@@ -355,11 +357,12 @@ function findSelfPackagePath(
 function findPackageInLookupDirectory(
   directory: string,
   request: string,
-  lookupDirectories: LookupDirectoryCache | undefined,
+  probes: Pick<FileSystemCache, 'lookupDirectories' | 'lookupManifests'> | undefined,
   metrics: PreparationMetrics | undefined,
   trace: Partial<PackageLookupTrace> | undefined,
   missing: PackageLookups['missing'] | undefined,
 ): string | null {
+  const { lookupDirectories, lookupManifests } = probes ?? {};
   if (lookupDirectories) {
     let exists = lookupDirectories.get(directory);
     if (exists === undefined) {
@@ -376,8 +379,15 @@ function findPackageInLookupDirectory(
     }
   }
   const manifest = join(directory, request);
-  if (metrics) metrics.counts.lookupProbes++;
-  if (!observedLookupManifest(manifest)) {
+  let exists = lookupManifests?.get(manifest);
+  if (exists === undefined) {
+    if (metrics) metrics.counts.lookupProbes++;
+    exists = observedLookupManifest(
+      manifest,
+      lookupManifests && ((observed) => lookupManifests.set(manifest, observed)),
+    );
+  }
+  if (!exists) {
     trace?.missing?.set(manifest, directory);
     missing?.set(manifest, 'manifest');
     return null;

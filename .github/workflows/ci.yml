@@ -80,6 +80,9 @@ jobs:
       - name: Run tests only
         if: matrix.node-version != 22
         run: pnpm test:run
+      - name: Verify preparation performance fixtures
+        if: matrix.node-version == 22
+        run: pnpm bench:prepare --check
       - uses: codecov/codecov-action@v7
         if: matrix.node-version == 22
         with:
