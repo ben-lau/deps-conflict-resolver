@@ -4,7 +4,7 @@
 [![CI](https://github.com/ben-lau/deps-conflict-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/ben-lau/deps-conflict-resolver/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/ben-lau/deps-conflict-resolver/branch/main/graph/badge.svg)](https://codecov.io/gh/ben-lau/deps-conflict-resolver)
 
-> [中文文档](./README.md)
+> [Documentation](https://ben-lau.github.io/deps-conflict-resolver/en/) · [Resolution lab](https://ben-lau.github.io/deps-conflict-resolver/en/lab.html) · [中文说明](./README.md)
 
 Run dependencies with incompatible peer versions in the same Vite or Webpack project. The plugin redirects imports according to the importing package so a legacy component and its dependencies can use a compatible version while the host keeps its original version.
 

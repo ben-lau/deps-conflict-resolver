@@ -54,6 +54,18 @@ pnpm test:coverage
 | `pnpm attw`           | Check type resolution (arethetypeswrong)                                |
 | `pnpm validate`       | Run all checks (lint + fmt + typecheck + test + publint + attw)         |
 
+## Documentation site
+
+Use the repository's Node 22 and pnpm versions. After `pnpm install --frozen-lockfile`, run `pnpm docs:dev` for live editing. Run `pnpm docs:build` to build the library, generate the examples, type-check the Vue components, render the site and check the result. Use `pnpm docs:preview` to serve that output under `/deps-conflict-resolver/`.
+
+- Pair each Chinese page in `site/` with its English translation under `site/en/`. Keep the same filename and update both labels in `site/.vitepress/config.ts`. Use matching explicit anchors for deep links across languages.
+- Share code samples under `site/.vitepress/shared/`. The option tables, watch matrix and hook examples reuse named regions in `docs/usage.md` and `docs/usage.en.md`. Those two files also ship with npm.
+- `site/scripts/examples.mjs` runs the built resolver against temporary offline fixtures, extracts a sample report from the CLI and bundles the shipping widget in `site/scripts/shipping/` through the Vite plugin. Restart the docs dev command after editing library code or fixtures. Do not commit generated files.
+- The release list reads `CHANGELOG.md` in file order. For benchmark updates, record the environment, sample size, baseline and equivalence checks in `docs/experience.md` and update the shared measurements in `site/.vitepress/theme/Measurements.vue`.
+- `site/scripts/check.mjs` checks locale pairs, links, anchors, the release version and diagnostic code coverage against the rendered output. When changing examples, test the conflict toggle, keyboard and touch dispatch, a shared lab link and a local JSON report. In both languages, change the order quantity, switch shipping methods, verify the total and remount the widget. Check automatic train arrival, manual hold and release, and reduced motion.
+
+Pull requests build the site without deployment permissions. Pushes to `main` publish the checked artifact through [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) after `CI checks` succeeds. The Pages source is GitHub Actions. The production URL and base path come from `homepage` in `package.json`. The site build stays out of the npm tarball.
+
 ## Git Hooks
 
 This project uses [lefthook](https://github.com/evilmartians/lefthook) for git hooks:

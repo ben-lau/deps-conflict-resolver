@@ -4,7 +4,7 @@
 [![CI](https://github.com/ben-lau/deps-conflict-resolver/actions/workflows/ci.yml/badge.svg)](https://github.com/ben-lau/deps-conflict-resolver/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/ben-lau/deps-conflict-resolver/branch/main/graph/badge.svg)](https://codecov.io/gh/ben-lau/deps-conflict-resolver)
 
-> [English Documentation](./README.en.md)
+> [中文文档](https://ben-lau.github.io/deps-conflict-resolver/) · [解析实验室](https://ben-lau.github.io/deps-conflict-resolver/lab.html) · [English README](./README.en.md)
 
 在同一个 Vite 或 Webpack 项目中使用需要不同 peer 版本的依赖。插件按导入方重定向请求，让旧组件及其子依赖使用兼容版本，同时让宿主继续使用原来的版本。
 
