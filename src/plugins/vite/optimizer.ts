@@ -1,4 +1,4 @@
-import type { Plugin } from 'vite';
+import type { Environment, Plugin } from 'vite';
 import type { Plugin as EsbuildPlugin } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -19,6 +19,15 @@ import { escapeRegex } from '../../utils/regex';
 // Bump when the optimizer's redirect policy changes.
 const OPTIMIZER_CACHE_VERSION = 3;
 const bareRequestFilter = /^[^./]/;
+
+/** Use an optimized artifact's source as evidence only when Vite can identify it. */
+export function peerProviderSource(id: string | undefined, environment?: Environment) {
+  const optimizer = environment?.mode === 'dev' ? environment.depsOptimizer : undefined;
+  if (!id || !optimizer?.isOptimizedDepFile(id)) return id;
+  return optimizer.metadata.depInfoList.find(
+    (dependency) => dependency.file === id || optimizer.getOptimizedDepId(dependency) === id,
+  )?.src;
+}
 
 export interface OptimizerOptions {
   include: string[];
