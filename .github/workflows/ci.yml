@@ -152,9 +152,29 @@ jobs:
       - run: pnpm publint
       - run: pnpm attw
 
+  docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: '.node-version'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm docs:build
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: site/.vitepress/dist
+
   checks:
     name: CI checks
-    needs: [build, lint, typecheck, unit-test, path-identity, vite-compat, quality]
+    needs: [build, lint, typecheck, unit-test, path-identity, vite-compat, quality, docs]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -165,6 +185,32 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOB_RESULTS"
           jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$JOB_RESULTS" > /dev/null
+
+  deploy-docs:
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - name: Skip superseded builds
+        id: current
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' })
+            return data.commit.sha === context.sha
+      - uses: actions/deploy-pages@v5
+        id: deployment
+        if: steps.current.outputs.result == 'true'
 
   preview:
     needs: checks
