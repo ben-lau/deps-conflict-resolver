@@ -136,6 +136,7 @@ export async function runCli(
       autoInstall: command === 'prepare',
     });
     const build = getResolverBuild(resolver);
+    build.omitNameProjection();
     let failure: ResolutionError['preparation'];
     try {
       // Keep CLI output machine-readable without silencing other resolvers.

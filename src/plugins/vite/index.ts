@@ -358,6 +358,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       );
       resolver = active;
       const build = getResolverBuild(active);
+      build.omitNameProjection();
       build.deferPeerProviderChecks();
       const watchBuild =
         config.command === 'build' &&

@@ -121,6 +121,7 @@ interface ResolverBuild {
   guardGeneration(): () => void;
   assertWatchCanWait(): void;
   trackPackageLookups(): void;
+  omitNameProjection(): void;
   refreshForWatch(changes: WatchChanges): Promise<boolean>;
   closeWatch(): void;
   snapshot(): {
@@ -211,6 +212,7 @@ export class DepsConflictResolver {
   private initialReplanNeeded = false;
   private readonly watch = new DependencyWatch();
   private tracksPackageLookups = false;
+  private includesNameProjection = true;
   private defersPeerProviderChecks = false;
   private snapshotObserver: WeakRef<PreparationObserver> | null = null;
   private readonly refreshObservedSnapshot = () =>
@@ -238,6 +240,9 @@ export class DepsConflictResolver {
     assertWatchCanWait: () => this.assertWatchCanWait(),
     trackPackageLookups: () => {
       this.tracksPackageLookups = true;
+    },
+    omitNameProjection: () => {
+      this.includesNameProjection = false;
     },
     refreshForWatch: (changes) => this.refreshForWatch(changes),
     closeWatch: () => this.watch.close(),
@@ -556,14 +561,14 @@ export class DepsConflictResolver {
     environment: EnvironmentDetector,
   ): Promise<AnalysisSnapshot | undefined> {
     const registryClient = new NpmRegistryClient(this.metrics, this.options, environment);
+    const analyze = () => this.analyzeCurrent({ registryClient, includeNameProjection: true });
     const { result, candidate } = await withProjectPreparation(
       preparation,
       async () => {
         const key = inputKey(this.options);
-        if (key === undefined)
-          return { result: (await this.analyzeCurrent({ registryClient })).result };
+        if (key === undefined) return { result: (await analyze()).result };
         const inputs = new DependencyInputs();
-        const analysis = await inputs.record(() => this.analyzeCurrent({ registryClient }));
+        const analysis = await inputs.record(analyze);
         const { result: analysisResult } = analysis;
         const reusable =
           inputs.reusable && analysisResult.aliasMappings.every(({ installSpec }) => !installSpec);
@@ -727,11 +732,13 @@ export class DepsConflictResolver {
     offline = this.options.offline,
     preparedAliases = [],
     clearCache = true,
+    includeNameProjection = this.includesNameProjection,
     registryClient,
   }: {
     offline?: boolean;
     preparedAliases?: readonly AliasMapping[];
     clearCache?: boolean;
+    includeNameProjection?: boolean;
     registryClient?: RegistryClient;
   } = {}): Promise<AnalyzedProject> {
     this.metrics.counts.analysisPasses++;
@@ -746,6 +753,7 @@ export class DepsConflictResolver {
       this.metrics.measureAsync('analysis', () =>
         analyzer.analyze({
           clearCache,
+          includeNameProjection,
           metrics: this.metrics,
           deferRequiredPeerCheck: this.defersPeerProviderChecks
             ? (check) => checks.push(check)
@@ -1205,10 +1213,7 @@ export class DepsConflictResolver {
     if (!this.draft.matcher || this.draft.matcher === this.published?.rules.matcher) {
       this.draft.matcher = createAliasManager(this.options, this.fileSystemCache);
     }
-    this.draft.matcher.initFromAnalysisResult({
-      ...this.draft.analysis,
-      aliasMappings: activeMappings,
-    });
+    this.draft.matcher.initFromAnalysisResult({ aliasMappings: activeMappings });
   }
 
   /**

@@ -147,6 +147,52 @@ describe('diagnostics and deterministic offline operation', () => {
     expect(resolver.getResolutionFingerprint()).toBe(fingerprint);
   });
 
+  it('reads each prepared generation using the host visibility captured at preparation', async () => {
+    const { root, legacy } = vueProject();
+    const first = pkg(legacy, 'shared', { version: '1.0.0' });
+    const second = pkg(root, 'second', { dependencies: { shared: '^2' } });
+    const secondShared = pkg(second, 'shared', {
+      version: '2.0.0',
+      peerDependencies: { vue: '^3' },
+    });
+    writeFileSync(
+      join(legacy, 'package.json'),
+      JSON.stringify({
+        name: 'legacy',
+        version: '1.0.0',
+        dependencies: { shared: '^1' },
+        peerDependencies: { vue: '^2' },
+      }),
+    );
+    const slot = join(root, 'node_modules/shared');
+    symlinkSync(secondShared, slot, 'junction');
+    const resolver = await createResolver({
+      ...baseOptions(root, ['legacy', 'second']),
+      offline: true,
+      strict: true,
+    });
+
+    rmSync(slot);
+    symlinkSync(first, slot, 'junction');
+    writeFileSync(join(secondShared, 'package.json'), '{"name":"shared","version":"2.1.0"}');
+
+    const previous = resolver.getAnalysisResult()!;
+    expect(previous.analyzedDependencies.get('shared')).toMatchObject({
+      version: '2.0.0',
+      dependencyPath: ['second'],
+      peerDependencies: { vue: '^3' },
+    });
+    resolver.invalidate();
+    await resolver.initialize();
+
+    expect(resolver.getAnalysisResult()?.analyzedDependencies.get('shared')).toMatchObject({
+      version: '1.0.0',
+      dependencyPath: ['legacy'],
+    });
+    expect(previous.analyzedDependencies.get('shared')?.version).toBe('2.0.0');
+    expect(resolver.resolveModule('vue', join(legacy, 'index.js'))).toBe('vue2');
+  });
+
   it('reports unresolved offline aliases and rejects them in strict mode', async () => {
     const { root } = vueProject(false);
     const fetch = vi.spyOn(globalThis, 'fetch');

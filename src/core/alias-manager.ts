@@ -83,7 +83,9 @@ export class AliasManager {
     private fileSystemCache?: FileSystemCache,
   ) {}
 
-  initFromAnalysisResult(result: AnalysisResult): void {
+  initFromAnalysisResult(
+    result: Pick<AnalysisResult, 'aliasMappings'> & Partial<AnalysisResult>,
+  ): void {
     this.clear();
     this.aliasMappings = result.aliasMappings;
     this.scopes = new ScopeMatcher(this.aliasMappings, this.options, (path) =>

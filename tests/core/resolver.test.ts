@@ -888,7 +888,7 @@ describe('DepsConflictResolver', () => {
         const { AliasManager: RealAliasManager } = await vi.importActual<
           typeof import('../../src/core/alias-manager')
         >('../../src/core/alias-manager');
-        let activeAnalysisResult: AnalysisResult | undefined;
+        let activeAnalysisResult: Pick<AnalysisResult, 'aliasMappings'> | undefined;
 
         vi.mocked(createDependencyAnalyzer).mockReturnValue({
           analyze: vi

@@ -68,6 +68,12 @@ export function withFileSystemCache<T>(
   return cacheScope.run({ cache, packageLookups }, task);
 }
 
+/** Keep report lookups separate from the package paths verified by the build. */
+export function withoutPackageLookups<T>(task: () => T): T {
+  const scope = cacheScope.getStore();
+  return scope?.packageLookups ? withFileSystemCache(scope.cache, task) : task();
+}
+
 function getCaches(cache?: FileSystemCache): FileSystemCache {
   const inputs = currentDependencyInputs();
   if (!inputs) return cache ?? cacheScope.getStore()?.cache ?? defaultCaches;

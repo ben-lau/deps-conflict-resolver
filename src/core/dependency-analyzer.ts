@@ -17,6 +17,7 @@ import {
   fileExists,
 } from '../utils/fs';
 import type { PreparationMetrics } from '../utils/preparation-metrics';
+import { captureNameProjection } from './analysis-projection';
 import { createWorkspaceDetector, WorkspaceDetector } from './workspace-detector';
 import {
   compare,
@@ -156,8 +157,6 @@ export class DependencyAnalyzer {
   private options: ResolvedOptions;
   /** 主项目声明的依赖及其原始版本规格 */
   private declaredDeps: Record<string, string>;
-  /** 分析结果：存储有 peer 依赖的包信息 */
-  private analyzedDependencies: Map<string, DependencyInfo> = new Map();
   /**
    * 已存在的别名映射：真实包名 -> 别名信息列表
    * 从 package.json 的 npm:package@version 格式解析得到
@@ -297,6 +296,7 @@ export class DependencyAnalyzer {
    */
   async analyze(options?: {
     clearCache?: boolean;
+    includeNameProjection?: boolean;
     metrics?: PreparationMetrics;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
   }): Promise<AnalysisResult> {
@@ -320,8 +320,7 @@ export class DependencyAnalyzer {
         if (fileExists(workspaceFile)) this.watchFiles.add(workspaceFile);
       }
 
-      // 先建立按真实安装路径标识的完整图。后续所有关系判断都从该图
-      // 读取；analyzedDependencies 仅保留按名称兼容的首个可见实例。
+      // 先建立按真实安装路径标识的完整图。后续所有关系判断都从该图读取。
       const buildGraph = () =>
         buildInstalledDependencyGraph(
           this.options.dependencies,
@@ -333,7 +332,6 @@ export class DependencyAnalyzer {
       this.dependencyGraph = options?.metrics
         ? options.metrics.measure('graph', buildGraph)
         : buildGraph();
-      this.populateAnalyzedDependenciesFromGraph();
       for (const depName of this.options.dependencies) {
         if (!this.dependencyGraph.rootRequests.has(depName)) {
           this.diagnostics.push({
@@ -383,13 +381,26 @@ export class DependencyAnalyzer {
       logger.debug(
         `Analysis complete. Found ${conflictsNeedingAlias} first-level peer conflicts needing alias, ` +
           `${missingFirstLevelPeers.length} undeclared peer requests. ` +
-          `Analyzed ${this.analyzedDependencies.size} packages, visited ${this.dependencyGraph.nodes.size} packages total.`,
+          `Visited ${this.dependencyGraph.nodes.size} installed packages.`,
       );
 
+      let projectNames =
+        options?.includeNameProjection === false
+          ? undefined
+          : captureNameProjection(this.dependencyGraph, this.options.projectRoot);
+      let analyzedDependencies: Map<string, DependencyInfo> | undefined;
       return {
         watchFiles: [...this.watchFiles],
         diagnostics: this.diagnostics,
-        analyzedDependencies: this.analyzedDependencies,
+        get analyzedDependencies() {
+          analyzedDependencies ??= projectNames?.() ?? new Map();
+          projectNames = undefined;
+          return analyzedDependencies;
+        },
+        set analyzedDependencies(dependencies) {
+          analyzedDependencies = dependencies;
+          projectNames = undefined;
+        },
         peerConflicts,
         aliasMappings,
         missingFirstLevelPeers,
@@ -399,7 +410,6 @@ export class DependencyAnalyzer {
       if (options?.clearCache !== false) clearPackageJsonCache();
 
       // 清理仅在分析期间使用的内部状态，允许 GC 回收
-      // 注意：不能清理 analyzedDependencies，它被返回值直接引用
       this.existingAliasesMap.clear();
       this.aliasInventory.clear();
       this.workspaceAliasesCache.clear();
@@ -408,93 +418,6 @@ export class DependencyAnalyzer {
       this.inheritedMismatchesByAlias.clear();
       this.peerAliasRequests.clear();
       this.dependencyGraph = null;
-    }
-  }
-
-  private findGraphRoot(packageName: string): InstalledPackageNode | null {
-    if (!this.dependencyGraph) return null;
-    const rootId = this.dependencyGraph.rootRequests.get(packageName)?.keys().next().value;
-    return rootId ? (this.dependencyGraph.nodes.get(rootId) ?? null) : null;
-  }
-
-  private getDependencyPathForGraphNode(node: InstalledPackageNode): string[] {
-    if (!this.dependencyGraph) return [];
-
-    const names: string[] = [];
-    let current: InstalledPackageNode | undefined = node;
-    const visited = new Set<string>();
-    while (current && !visited.has(current.id)) {
-      visited.add(current.id);
-      names.unshift(current.name);
-      current = current.parentId ? this.dependencyGraph.nodes.get(current.parentId) : undefined;
-    }
-
-    return names.slice(0, -1);
-  }
-
-  private populateAnalyzedDependenciesFromGraph(): void {
-    const graph = this.dependencyGraph!;
-    const projectRoot = this.options.projectRoot;
-    const hostName = readPackageJsonCached(projectRoot)?.name;
-
-    const rootVisibleNodeIds = new Map<string, string | undefined>();
-    for (const { name } of graph.nodes.values()) {
-      if (rootVisibleNodeIds.has(name)) continue;
-      const direct = join(projectRoot, 'node_modules', name);
-      // The graph already proved directly installed physical paths. Self
-      // references and alternative layouts still use Node's lookup order.
-      if (!process.versions.pnp && name !== hostName && graph.nodes.has(direct)) {
-        rootVisibleNodeIds.set(name, direct);
-        continue;
-      }
-      const path = findPackagePath(name, projectRoot);
-      const node = path ? graph.nodes.get(canonicalPath(path)) : undefined;
-      rootVisibleNodeIds.set(name, node?.id);
-    }
-
-    const orderedNodes: InstalledPackageNode[] = [];
-    const selectedNodeIds = new Set<string>();
-    for (const nodeId of rootVisibleNodeIds.values()) {
-      if (!nodeId) continue;
-      const node = graph.nodes.get(nodeId);
-      if (node && !selectedNodeIds.has(node.id)) {
-        selectedNodeIds.add(node.id);
-        orderedNodes.push(node);
-      }
-    }
-    for (const node of graph.nodes.values()) {
-      if (!selectedNodeIds.has(node.id)) {
-        orderedNodes.push(node);
-      }
-    }
-
-    for (const node of orderedNodes) {
-      if (this.analyzedDependencies.has(node.name)) continue;
-
-      const packageJson = node.manifest;
-
-      this.analyzedDependencies.set(node.name, {
-        name: node.name,
-        version: node.version,
-        dependencyPath: this.getDependencyPathForGraphNode(node),
-        dependencies: { ...packageJson.dependencies, ...packageJson.optionalDependencies },
-        peerDependencies: packageJson.peerDependencies ?? {},
-        peerDependenciesMeta: packageJson.peerDependenciesMeta,
-      });
-    }
-
-    for (const name of graph.rootRequests.keys()) {
-      const node = this.findGraphRoot(name);
-      if (!node || node.name === name) continue;
-      const packageJson = node.manifest;
-      this.analyzedDependencies.set(name, {
-        name,
-        version: node.version,
-        dependencyPath: [],
-        dependencies: { ...packageJson.dependencies, ...packageJson.optionalDependencies },
-        peerDependencies: packageJson.peerDependencies ?? {},
-        peerDependenciesMeta: packageJson.peerDependenciesMeta,
-      });
     }
   }
 
