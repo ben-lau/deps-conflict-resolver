@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -10,7 +19,7 @@ import { runCli } from '../../src/core/cli-runner';
 import vitePlugin from '../../src/plugins/vite';
 import { DepsConflictResolverWebpackPlugin } from '../../src/plugins/webpack';
 import { clearPackageJsonCache } from '../../src/utils/fs';
-import type { DepsConflictResolverOptions } from '../../src/types';
+import type { DepsConflictResolverOptions, PluginConfig } from '../../src/types';
 
 const roots: string[] = [];
 const require = createRequire(import.meta.url);
@@ -39,11 +48,19 @@ function fixture(commonjs: boolean, subpath: string) {
       version,
       exports: {
         '.': { import: './import.mjs', require: './require.cjs' },
-        './feature': { import: './import.mjs', require: './require.cjs' },
+        './feature': { import: './feature.mjs', require: './feature.cjs' },
       },
     });
     writeFileSync(join(directory, 'import.mjs'), `export const version = "${version}-import";`);
     writeFileSync(join(directory, 'require.cjs'), `exports.version = "${version}-require";`);
+    writeFileSync(
+      join(directory, 'feature.mjs'),
+      `export const version = "${version}-feature-import";`,
+    );
+    writeFileSync(
+      join(directory, 'feature.cjs'),
+      `exports.version = "${version}-feature-require";`,
+    );
     writeFileSync(join(directory, 'private.js'), 'throw new Error("exports was bypassed");');
   }
   json(linked, {
@@ -168,7 +185,7 @@ function workspaceFixture(): string {
 async function bundle(
   app: string,
   tool: 'webpack' | 'vite',
-  extraOptions: Partial<DepsConflictResolverOptions> = {},
+  extraOptions: Partial<PluginConfig> = {},
   aliases?: Record<string, string>,
   preserveSymlinks = false,
 ): Promise<unknown> {
@@ -226,6 +243,78 @@ async function bundle(
 afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
   clearPackageJsonCache();
+});
+
+it('rejects a manifestless directory shadowing a verified workspace alias in webpack', async () => {
+  const app = fixture(true, '');
+  const workspace = dirname(app);
+  json(workspace, {
+    name: 'workspace',
+    private: true,
+    dependencies: { vue2: 'npm:vue@2.7.16' },
+  });
+  writeFileSync(join(workspace, 'pnpm-workspace.yaml'), 'packages: [app, packages/*]\n');
+  json(app, { name: 'app', dependencies: { legacy: '1.0.0', vue: '3.0.0' } });
+
+  const provider = join(workspace, 'node_modules/vue2');
+  const shadow = join(app, 'node_modules/vue2');
+  mkdirSync(dirname(provider));
+  renameSync(shadow, provider);
+  mkdirSync(shadow);
+  const wrongEntry = join(shadow, 'index.js');
+  writeFileSync(wrongEntry, 'exports.version = "stale";');
+
+  const compilation = bundle(app, 'webpack');
+  await expect(compilation).rejects.toThrow(/PEER_PROVIDER_MISMATCH.*"vue".*vue@2\.7\.16/s);
+  await expect(compilation).rejects.toThrow(join(workspace, 'packages/legacy/index.js'));
+  await expect(compilation).rejects.toThrow(provider);
+  await expect(compilation).rejects.toThrow(wrongEntry);
+  expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+});
+
+describe('webpack alias overrides', () => {
+  const remapAlias = (app: string): string => {
+    const other = join(app, 'other-vue');
+    json(other, { name: 'vue', version: '2.7.16' });
+    const entry = join(other, 'index.cjs');
+    writeFileSync(entry, 'exports.version = "other instance";');
+    return entry;
+  };
+
+  it('rejects a resolve.alias override to another copy of the same package and version', async () => {
+    const app = fixture(true, '');
+    const wrongEntry = remapAlias(app);
+    const compilation = bundle(app, 'webpack', {}, { vue2: wrongEntry });
+
+    await expect(compilation).rejects.toThrow(
+      /PEER_PROVIDER_MISMATCH.*"vue".*Expected vue@2\.7\.16.*resolved to vue@2\.7\.16/s,
+    );
+    await expect(compilation).rejects.toThrow(join(app, '../packages/legacy/index.js'));
+    await expect(compilation).rejects.toThrow(join(app, 'node_modules/vue2'));
+    await expect(compilation).rejects.toThrow(wrongEntry);
+    expect(existsSync(join(app, 'dist/entry.cjs'))).toBe(false);
+  });
+
+  it.each([
+    ['permissive build', { strict: false }, 'other instance'],
+    ['excluded redirect', { excludeRedirects: { vue: ['legacy'] } }, '3.0.0-require'],
+    [
+      'explicit alias',
+      { hooks: { beforeResolve: (request) => (request === 'vue' ? 'vue2' : undefined) } },
+      'other instance',
+    ],
+    [
+      'delegated request',
+      { hooks: { beforeResolve: (request) => (request === 'vue' ? null : undefined) } },
+      '3.0.0-require',
+    ],
+  ] satisfies [string, Partial<PluginConfig>, string][])(
+    'preserves a %s',
+    async (_label, options, version) => {
+      const app = fixture(true, '');
+      expect(await bundle(app, 'webpack', options, { vue2: remapAlias(app) })).toBe(version);
+    },
+  );
 });
 
 it('keeps a Vite alias for the host while linking the legacy importer to its own runtime', async () => {
@@ -443,7 +532,7 @@ describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
     async (commonjs) => {
       for (const subpath of ['', '/feature']) {
         expect(await bundle(fixture(commonjs, subpath), tool)).toBe(
-          `2.7.16-${commonjs ? 'require' : 'import'}`,
+          `2.7.16-${subpath ? 'feature-' : ''}${commonjs ? 'require' : 'import'}`,
         );
       }
     },

@@ -45,6 +45,7 @@ import { resolve as resolvePath } from 'node:path';
 import { PreparationMetrics, type PreparationTimings } from '../utils/preparation-metrics';
 import { requestPackageName } from '../utils/module-request';
 import {
+  createAliasProviderVerifier,
   createPeerProviderVerifier,
   type RequiredPeerProviderCheck,
   type VerifyPeerProvider,
@@ -89,6 +90,7 @@ interface PublishedGeneration {
   readonly revision: number;
   readonly signature: string;
   readonly providers: ReadonlyMap<string, string>;
+  readonly aliasVerifier?: ReturnType<typeof createAliasProviderVerifier>;
   readonly peerVerifier?: ReturnType<typeof createPeerProviderVerifier>;
   readonly error: ResolutionError | null;
   readonly invalidated: boolean;
@@ -107,6 +109,8 @@ function emptyDraft(): ResolutionDraft {
 export interface ModuleRedirect {
   target: string;
   source: 'alias' | 'hook';
+  /** Checks a strict automatic redirect against its published provider. */
+  verify?: VerifyPeerProvider;
 }
 
 interface ResolverBuild {
@@ -216,7 +220,14 @@ export class DepsConflictResolver {
   };
 
   readonly [buildAccess]: ResolverBuild = {
-    redirect: (request, importer) => this.redirect(request, importer),
+    redirect: (request, importer) => {
+      const generation = this.published;
+      const redirect = this.redirect(request, importer);
+      if (redirect?.source === 'alias' && generation?.aliasVerifier) {
+        redirect.verify = generation.aliasVerifier(request, importer, redirect.target);
+      }
+      return redirect;
+    },
     deferPeerProviderChecks: () => {
       this.defersPeerProviderChecks = this.userOptions.strict === true;
     },
@@ -1013,6 +1024,14 @@ export class DepsConflictResolver {
       revision: this.preparation!.revision,
       signature: this.describeSnapshot(providers),
       providers: versions,
+      aliasVerifier:
+        this.options.strict && matcher && providers.length
+          ? createAliasProviderVerifier(
+              providers,
+              (path) => matcher.moduleRealPath(path),
+              (directory) => readPackageJsonCached(directory, this.fileSystemCache),
+            )
+          : undefined,
       peerVerifier:
         matcher && peerProviderChecks
           ? createPeerProviderVerifier(

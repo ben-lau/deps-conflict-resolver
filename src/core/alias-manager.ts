@@ -309,6 +309,10 @@ export class AliasManager {
   modulePaths(path: string): string[] {
     return this.pathCandidates(path, true).paths;
   }
+
+  moduleRealPath(path: string): string | undefined {
+    return this.pathCandidates(path, true).realPath;
+  }
 }
 
 export function createAliasManager(
