@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type {
   AliasMapping,
   PackageJson,
@@ -6,7 +6,13 @@ import type {
   ResolvedOptions,
   ResolverDiagnostic,
 } from '../types';
-import { iterateParentDirs } from '../utils/fs';
+import {
+  canonicalPath,
+  findPackagePath,
+  getCachedRealPath,
+  iterateParentDirs,
+  type PackageLookupTrace,
+} from '../utils/fs';
 import { isValidRange, isValidVersion, satisfies } from '../utils/semver';
 import {
   matchesProvider,
@@ -28,16 +34,60 @@ export interface RequiredPeerProviderCheck {
   requester: string;
   expectedName: string;
   range: string;
+  expectedProviderPath?: string;
 }
 
 export type VerifyPeerProvider = (resolvedPath?: string, external?: boolean) => void;
 
+/** Verify the lookup slot as well as the physical provider reached through it. */
+export function hasPrivatePeerProvider(
+  packageName: string,
+  importerPath: string,
+  providerPath: string,
+): boolean {
+  const trace: PackageLookupTrace = { missing: new Map() };
+  if (
+    findPackagePath(packageName, importerPath, undefined, trace) !== providerPath ||
+    !trace.manifest
+  )
+    return false;
+  const slot = dirname(trace.manifest);
+  if (getCachedRealPath(slot) !== providerPath) return false;
+
+  let context = dirname(importerPath);
+  if (basename(context).startsWith('@')) context = dirname(context);
+  // A pnpm instance has its own node_modules beside the package. The shared
+  // .pnpm/node_modules hoist directory is outside that instance.
+  const virtualStore = dirname(dirname(context));
+  const instancePeer =
+    slot === join(context, packageName) &&
+    basename(context) === 'node_modules' &&
+    basename(virtualStore) === '.pnpm' &&
+    basename(dirname(virtualStore)) === 'node_modules';
+  if (slot !== join(importerPath, 'node_modules', packageName) && !instancePeer) return false;
+
+  // The package slot itself may be a link. Its containing directory must
+  // belong to the consumer rather than forwarding lookups to a shared tree.
+  const parent = dirname(slot);
+  canonicalPath(parent);
+  return getCachedRealPath(parent) === parent;
+}
+
 function providerDiagnostic(
-  { packageName, importerPath, requester, expectedName, range }: RequiredPeerProviderCheck,
+  {
+    packageName,
+    importerPath,
+    requester,
+    expectedName,
+    range,
+    expectedProviderPath,
+  }: RequiredPeerProviderCheck,
   manifest?: Pick<PackageJson, 'name' | 'version'>,
   providerPath?: string,
 ): ResolverDiagnostic {
-  const expected = `${requester} requires ${expectedName}@${range}`;
+  const expected =
+    `${requester} requires ${expectedName}@${range}` +
+    (expectedProviderPath ? ` from its verified provider at ${expectedProviderPath}` : '');
   return {
     code: manifest ? 'PEER_PROVIDER_MISMATCH' : 'PEER_PROVIDER_MISSING',
     severity: 'error',
@@ -50,7 +100,38 @@ function providerDiagnostic(
   };
 }
 
-/** Defer uncertain native lookups until the bundler resolves an actual import. */
+export function delegatesPeerProvider(
+  exclusions: readonly string[] | undefined,
+  requester: string | undefined,
+  manifestName: string | undefined,
+): boolean {
+  return exclusions?.some((name) => name === requester || name === manifestName) ?? false;
+}
+
+function isWithinPackage(path: string, directory: string): boolean {
+  const prefix = directory + '/';
+  return (
+    path === directory ||
+    (path.startsWith(prefix) && !/(^|\/)node_modules\//.test(path.slice(prefix.length)))
+  );
+}
+
+function readResolvedProvider(
+  physicalPath: string | undefined,
+  resolvedPath: string | undefined,
+  readManifest: (directory: string) => PackageJson | null,
+) {
+  if (physicalPath) {
+    for (const directory of iterateParentDirs(dirname(physicalPath))) {
+      if (basename(directory) === 'node_modules') break;
+      const manifest = readManifest(directory);
+      if (manifest?.name || manifest?.version) return { manifest, path: directory };
+    }
+  }
+  return { manifest: undefined, path: resolvedPath };
+}
+
+/** Check pending peer requirements against the file resolved by the bundler. */
 export function createPeerProviderVerifier(
   checks: readonly RequiredPeerProviderCheck[],
   modulePaths: (path: string) => string[],
@@ -69,36 +150,34 @@ export function createPeerProviderVerifier(
       const peers = byRequest.get(packageName);
       if (!peers || !importer || !isAbsolute(importer)) return undefined;
       const paths = modulePaths(importer);
-      const relevant = peers.filter(({ importerPath }) => {
-        const prefix = importerPath + '/';
-        return paths.some(
-          (path) =>
-            path === importerPath ||
-            (path.startsWith(prefix) && !/(^|\/)node_modules\//.test(path.slice(prefix.length))),
-        );
-      });
+      const relevant = peers.filter(({ importerPath }) =>
+        paths.some((path) => isWithinPackage(path, importerPath)),
+      );
       if (relevant.length === 0) return undefined;
 
       return (resolvedPath, external) => {
         // Runtime externals with no file are resolved by the host environment.
         if (external && (!resolvedPath || !isAbsolute(resolvedPath))) return;
-        let manifest: PackageJson | undefined;
-        let providerPath = resolvedPath;
-        if (resolvedPath && isAbsolute(resolvedPath)) {
-          const physical = modulePaths(resolvedPath).at(-1) ?? resolvedPath;
-          for (const directory of iterateParentDirs(dirname(physical))) {
-            if (basename(directory) === 'node_modules') break;
-            const candidate = readManifest(directory);
-            if (candidate?.name || candidate?.version) {
-              manifest = candidate;
-              providerPath = directory;
-              break;
-            }
-          }
+        const physicalPath =
+          resolvedPath && isAbsolute(resolvedPath)
+            ? (modulePaths(resolvedPath).at(-1) ?? normalizePath(resolvedPath))
+            : undefined;
+        let provider: ReturnType<typeof readResolvedProvider> | undefined;
+        const errors: ResolverDiagnostic[] = [];
+        for (const check of relevant) {
+          const { expectedName, range, expectedProviderPath } = check;
+          if (
+            expectedProviderPath &&
+            physicalPath &&
+            isWithinPackage(physicalPath, normalizePath(expectedProviderPath)) &&
+            matchesProvider(readManifest(expectedProviderPath), expectedName, range)
+          )
+            continue;
+          provider ??= readResolvedProvider(physicalPath, resolvedPath, readManifest);
+          if (!expectedProviderPath && matchesProvider(provider.manifest, expectedName, range))
+            continue;
+          errors.push(providerDiagnostic(check, provider.manifest, provider.path));
         }
-        const errors = relevant
-          .filter(({ expectedName, range }) => !matchesProvider(manifest, expectedName, range))
-          .map((check) => providerDiagnostic(check, manifest, providerPath));
         if (errors.length) throw new ResolutionError(errors);
       };
     },
@@ -231,12 +310,12 @@ function validateRequiredPeers(
       if (matchesProvider(native?.manifest, name, range)) continue;
       const redirect = resolveAlias(packageName, request.packagePath);
       const alias = redirect?.mapping;
-      const excluded = options.excludeRedirects[packageName];
       const delegates =
         redirect?.excluded ??
-        excluded?.some(
-          (excludedName) =>
-            excludedName === request.path.at(-1) || excludedName === importer?.manifest.name,
+        delegatesPeerProvider(
+          options.excludeRedirects[packageName],
+          request.path.at(-1),
+          importer?.manifest.name,
         );
       if (delegates) {
         if (!native || !isValidRange(range)) continue;

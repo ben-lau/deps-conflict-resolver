@@ -1248,6 +1248,93 @@ describe('diagnostics and deterministic offline operation', () => {
 });
 
 describe('resolution correctness with installed packages', () => {
+  it.each(['nested', 'pnpm instance'] as const)(
+    'keeps a compatible private peer in its %s installation context',
+    async (layout) => {
+      const root = project({ dependencies: { legacy: '1.0.0' } });
+      const store = join(root, 'node_modules/.pnpm');
+      const context = layout === 'nested' ? root : join(store, 'legacy@1.0.0_runtime@2.4.0');
+      const legacy = pkg(context, 'legacy', { peerDependencies: { runtime: '^2' } });
+      if (layout === 'nested') {
+        pkg(legacy, 'runtime', { version: '2.4.0' });
+      } else {
+        const provider = pkg(join(store, 'runtime@2.4.0'), 'runtime', { version: '2.4.0' });
+        symlinkSync(provider, join(context, 'node_modules/runtime'), 'junction');
+        symlinkSync(legacy, join(root, 'node_modules/legacy'), 'junction');
+      }
+
+      const resolver = await createResolver({ ...baseOptions(root), offline: true, strict: true });
+      expect(resolver.getDiagnostics()).toEqual([]);
+      expect(resolver.getAnalysisResult()?.missingFirstLevelPeers).toEqual([]);
+      expect(resolver.getAnalysisResult()?.peerConflicts).toMatchObject([
+        { packageName: 'runtime', hasConflict: false, needsAlias: false },
+      ]);
+      expect(resolver.resolveModule('runtime', join(legacy, 'index.js'))).toBeNull();
+    },
+  );
+
+  it.each([
+    { layout: 'host hoist', name: 'runtime', version: '2.4.0', compatible: true },
+    { layout: 'pnpm hidden hoist', name: 'runtime', version: '2.4.0', compatible: true },
+    { layout: 'linked modules directory', name: 'runtime', version: '2.4.0', compatible: true },
+    { layout: 'wrong version', name: 'runtime', version: '3.1.0', compatible: false },
+    { layout: 'wrong package', name: 'different', version: '2.4.0', compatible: false },
+  ])(
+    'rejects an undeclared peer supplied through $layout',
+    async ({ layout, name, version, compatible }) => {
+      const root = project({ dependencies: { legacy: '1.0.0' } });
+      const store = join(root, 'node_modules/.pnpm');
+      const context = join(store, 'legacy@1.0.0');
+      const legacy = pkg(context, 'legacy', { peerDependencies: { runtime: '^2' } });
+      symlinkSync(legacy, join(root, 'node_modules/legacy'), 'junction');
+      const providerRoot = layout === 'pnpm hidden hoist' ? store : compatible ? root : context;
+      const provider = pkg(providerRoot, 'runtime', { name, version });
+      if (layout === 'linked modules directory') {
+        symlinkSync(join(root, 'node_modules'), join(legacy, 'node_modules'), 'junction');
+      }
+
+      await expect(
+        createResolver({ ...baseOptions(root), offline: true, strict: true }),
+      ).rejects.toMatchObject({
+        diagnostics: [
+          expect.objectContaining({
+            code: 'PEER_NOT_DECLARED',
+            packageName: 'runtime',
+            peerRequests: [
+              expect.objectContaining({
+                installedProvider: { path: provider, name, version, compatible },
+              }),
+            ],
+          }),
+        ],
+      });
+    },
+  );
+
+  it('requires a private provider to satisfy every request from the same installed consumer', async () => {
+    const root = project({ dependencies: { legacy: '1.0.0', 'legacy-next': 'npm:legacy@1.0.0' } });
+    const legacy = pkg(root, 'legacy', { peerDependencies: { runtime: '^2' } });
+    pkg(legacy, 'runtime', { version: '2.4.0' });
+    symlinkSync(legacy, join(root, 'node_modules/legacy-next'), 'junction');
+
+    await expect(
+      createResolver({
+        ...baseOptions(root, ['legacy', 'legacy-next']),
+        offline: true,
+        strict: true,
+        peerOverrides: { 'legacy-next': { runtime: '^3' } },
+      }),
+    ).rejects.toMatchObject({
+      diagnostics: [
+        expect.objectContaining({
+          code: 'PEER_NOT_DECLARED',
+          packageName: 'runtime',
+          requestedBy: ['legacy-next'],
+        }),
+      ],
+    });
+  });
+
   it.each(['^2.0.0', 'workspace:^2.0.0', 'catalog:legacy'])(
     'detects the same required peer conflict for %s',
     async (range) => {

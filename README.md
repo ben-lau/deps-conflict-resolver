@@ -210,9 +210,11 @@ pnpm exec deps-conflict-resolver init --write-config ./legacy-deps.json
 
 `doctor --timings`、`prepare --timings` 和核心 `getTimings()` 报告阶段耗时及分析过程中的文件探针次数。分析、依赖图和 Registry 阶段可能重叠。Vite 的 `debug: true` 也会输出实际执行的预构建耗时与缓存键。
 
-`PEER_NOT_DECLARED` 表示宿主缺少 peer 声明。`doctor` 会列出每个消费方的实际目录、要求的范围以及从安装树观察到的 provider。如果能判定范围是否匹配，报告会显示兼容状态。JSON 中可以从 `peerRequests` 读取这些证据。严格模式会报告该声明缺口，即使消费方当前能解析到兼容 provider。
+宿主未声明必需 peer 时，严格模式会检查它是否已由消费方的安装上下文提供。已验证的私有槽位包括消费方自己的 `node_modules` 和 pnpm 默认隔离布局中的实例 `node_modules`。工作区所有者显式声明且解析到同一个兼容实例也可以满足请求。仅通过宿主或祖先目录提升而可见的提供者仍需要声明，包括 pnpm 的 `.pnpm/node_modules` 提升目录。
 
-`doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
+缺少声明且无法确认归属或兼容性时会报告 `PEER_NOT_DECLARED`。`doctor` 会列出消费方的实际目录、要求的范围和从安装树观察到的 provider。JSON 中可以从 `peerRequests` 读取这些证据，包括可判定时的版本兼容状态。
+
+`doctor` 会给出诊断对应的下一步，并报告配置入口及其直接依赖中可见的可选 peer 版本不匹配。对 linked 入口，`doctor` 从消费方的真实目录检查可见的必需 peer。开启 `strict` 后，Vite 和 Webpack 会在实际解析请求时核验未能从安装树确认的 provider，因此可以识别构建器配置的兼容 provider。由私有槽位满足的未声明 peer 也会核对实际解析到的包实例。未触发该 import 的构建可以通过，`doctor --strict` 仍会报告安装树中缺失的必需 peer。显式 `excludeRedirects` 将对应请求交给构建器，已知的原生 provider 不匹配会产生警告。
 
 默认日志汇总未解决问题。需要查看 alias 查找和分析过程时，开启 `debug: true`。Vite 插件沿用宿主的 `logLevel`。
 
@@ -247,7 +249,7 @@ console.log(resolver.explainResolution('vue', '/absolute/path/to/legacy-lib/inde
 
 explainResolution 返回 resolved、reason、aliases 和 matchedPaths。reason 可以表示已重定向、被排除、没有匹配、未初始化或多版本歧义；它也会说明 beforeResolve 钩子是否接管请求。诊断使用稳定的 code，无需解析日志。严格初始化失败时可以捕获导出的 ResolutionError 并读取 diagnostics。
 
-`hasConflict` 表示存在未满足的入口 peer 约束，包括宿主未声明的 peer。`needsAlias` 表示宿主已声明且安装了该 peer，当前冲突需要选择另一个版本，可能通过复用已有 alias 解决。
+`hasConflict` 表示存在未满足的入口 peer 约束。`needsAlias` 表示宿主已声明且安装了该 peer，当前冲突需要选择另一个版本，可能通过复用已有 alias 解决。
 
 需要只检查静态重定向规则、避免执行用户回调时，可传入第三个参数 `{ skipHook: true }`。同一实例并发调用 installDependencies() 会共享一次准备；安装未结束时 invalidate() 会抛错，应先等待安装完成。
 

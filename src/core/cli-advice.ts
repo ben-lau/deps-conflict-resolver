@@ -7,7 +7,7 @@ const actions: Partial<Record<ResolverDiagnostic['code'], string>> = {
   DEPENDENCY_NOT_FOUND:
     'Install the project dependencies and check the entry package name and project root.',
   PEER_NOT_DECLARED:
-    'Check the required range and the provider visible to the consumer. Declare a compatible peer in the host manifest when the host supplies it.',
+    'Check the required range and the provider visible to the consumer. A compatible provider found only through hoisting needs an explicit declaration in the host or owning workspace.',
   PEER_NOT_INSTALLED:
     'Install the host dependencies with its package manager and repeat the check.',
   PEER_PROVIDER_MISSING:

@@ -170,6 +170,7 @@ async function bundle(
   tool: 'webpack' | 'vite',
   extraOptions: Partial<DepsConflictResolverOptions> = {},
   aliases?: Record<string, string>,
+  preserveSymlinks = false,
 ): Promise<unknown> {
   const options = {
     projectRoot: app,
@@ -184,7 +185,7 @@ async function bundle(
       root: app,
       configFile: false,
       logLevel: 'silent',
-      resolve: { alias: aliases },
+      resolve: { alias: aliases, preserveSymlinks },
       plugins: [vitePlugin(options)],
       build: {
         lib: { entry: join(app, 'entry.mjs'), formats: ['cjs'], fileName: () => 'entry.cjs' },
@@ -199,7 +200,7 @@ async function bundle(
     mode: 'development',
     target: 'node',
     entry: './entry.cjs',
-    resolve: { alias: aliases },
+    resolve: { alias: aliases, symlinks: !preserveSymlinks },
     output: { path: outDir, filename: 'entry.cjs', library: { type: 'commonjs2' } },
     plugins: [new DepsConflictResolverWebpackPlugin(options)],
   });
@@ -304,6 +305,58 @@ it('registers linked manifests outside the Vite root as configuration dependenci
 });
 
 describe.each(['webpack', 'vite'] as const)('linked aliases in %s', (tool) => {
+  it.each([false, true])(
+    'checks private pnpm peers in builds preserving symlinks=%s',
+    async (preserveSymlinks) => {
+      const app = fixture(false, '');
+      const store = join(app, 'node_modules/.pnpm');
+      const context = join(store, 'legacy@1.0.0_vue@3.0.0/node_modules');
+      const legacy = join(context, 'legacy');
+      const addonContext = join(store, '@sample+addon@1.0.0_vue@3.0.0/node_modules');
+      const addon = join(addonContext, '@sample/addon');
+      json(legacy, {
+        name: 'legacy',
+        version: '1.0.0',
+        type: 'module',
+        peerDependencies: { vue: '^2', '@sample/addon': '^1' },
+      });
+      json(addon, {
+        name: '@sample/addon',
+        version: '1.0.0',
+        type: 'commonjs',
+        peerDependencies: { vue: '^2' },
+      });
+      mkdirSync(join(context, '@sample'));
+      symlinkSync(addon, join(context, '@sample/addon'), 'junction');
+      for (const directory of [context, addonContext]) {
+        symlinkSync(join(app, 'node_modules/vue'), join(directory, 'vue'), 'junction');
+      }
+      const entrySlot = join(app, 'node_modules/legacy');
+      rmSync(entrySlot);
+      symlinkSync(legacy, entrySlot, 'junction');
+      writeFileSync(
+        join(legacy, 'index.js'),
+        'import addon from "@sample/addon"; export const version = addon.version;',
+      );
+      writeFileSync(join(addon, 'index.js'), 'exports.version = require("vue").version;');
+      writeFileSync(
+        join(app, 'entry.mjs'),
+        'import { version as host } from "vue"; import { version as addon } from "legacy"; export const version = { host, addon };',
+      );
+      writeFileSync(join(app, 'entry.cjs'), 'module.exports = require("./entry.mjs").version;');
+
+      const hoisted = join(app, 'node_modules/@sample/addon');
+      json(hoisted, { name: '@sample/addon', version: '1.0.0', type: 'module' });
+      writeFileSync(join(hoisted, 'index.js'), 'export default { version: "host copy" };');
+      const compiled = bundle(app, tool, {}, undefined, preserveSymlinks);
+      if (preserveSymlinks) {
+        await expect(compiled).rejects.toThrow(/PEER_PROVIDER_MISMATCH.*@sample\/addon/s);
+      } else {
+        await expect(compiled).resolves.toEqual({ host: '3.0.0-import', addon: '2.7.16-require' });
+      }
+    },
+  );
+
   it.each([
     ['missing', 'index.js'],
     ['compatible', 'index.js'],

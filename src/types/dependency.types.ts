@@ -68,7 +68,7 @@ export interface PeerConflict {
   conflictingRanges: DependencyPath[];
 
   /**
-   * 是否存在未满足的入口 peer 约束，包括宿主缺少声明或安装的情形
+   * 是否存在未满足的入口 peer 约束，包括宿主未声明且无法确认消费方已获得兼容 provider 的情形
    */
   hasConflict: boolean;
 
