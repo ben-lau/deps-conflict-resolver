@@ -11,6 +11,7 @@ import {
   DepsConflictResolver,
   getResolverBuild,
 } from '../../core/resolver';
+import type { AliasScopeRequests } from '../../core/planning-types';
 import {
   changedPackageLookup,
   type PackageLookupChange,
@@ -63,7 +64,11 @@ interface BuildWatch {
   modified: Set<string>;
   removed: Set<string>;
   providers: Map<object, InstalledProviderWatch>;
-  verifySsrPolicy?: (analysis: AnalysisResult | null, fingerprint: string) => void;
+  verifySsrPolicy?: (
+    analysis: AnalysisResult | null,
+    scopeRequests: AliasScopeRequests | undefined,
+    fingerprint: string,
+  ) => void;
 }
 
 interface EnvironmentWatch {
@@ -361,12 +366,11 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       const build = getResolverBuild(active);
       build.omitNameProjection();
       build.deferPeerProviderChecks();
-      if (
-        ssr === 'auto' &&
-        !config.isWorker &&
-        (config.command === 'serve' || config.build?.ssr || config.environments?.ssr)
-      )
-        build.includeSsrHostRequests();
+      if (ssr === 'auto' && !config.isWorker) {
+        build.trackScopeRequests(
+          config.command === 'serve' || Boolean(config.build?.ssr || config.environments?.ssr),
+        );
+      }
       const watchBuild =
         config.command === 'build' &&
         (Boolean(config.build?.watch) ||
@@ -416,7 +420,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
       // Worker builds inherit optimizer/SSR objects from the main config.
       // Only their module resolver is ours; keep those shared objects intact.
       if (config.isWorker) return;
-      const { analysis } = build.snapshot();
+      const { analysis, scopeRequests } = build.snapshot();
       if (config.command === 'serve') {
         const watched = new Set(config.configFileDependencies);
         for (const file of analysis?.watchFiles ?? []) {
@@ -434,21 +438,29 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         ssrSettings &&
         planSsrPolicy(
           ssrSettings,
-          aliasPackages,
-          analysis?.aliasMappings ?? [],
+          { aliasPackages, mappings: analysis?.aliasMappings ?? [], scopeRequests },
           active.getOptions(),
           config.command,
         );
       if (watch && ssrSettings && ssrPolicy && ssrPolicy.noExternal !== true) {
         const initial = new Set(ssrPolicy.noExternal);
         let checkedAnalysis = analysis;
+        let checkedRequests = scopeRequests;
         let checkedFingerprint = watch.fingerprint;
-        watch.verifySsrPolicy = (currentAnalysis, fingerprint) => {
-          if (currentAnalysis === checkedAnalysis && fingerprint === checkedFingerprint) return;
+        watch.verifySsrPolicy = (currentAnalysis, requests, fingerprint) => {
+          if (
+            currentAnalysis === checkedAnalysis &&
+            requests === checkedRequests &&
+            fingerprint === checkedFingerprint
+          )
+            return;
           const { noExternal } = planSsrPolicy(
             ssrSettings,
-            active.getAliasPathMappings().map(({ aliasName }) => aliasName),
-            currentAnalysis?.aliasMappings ?? [],
+            {
+              aliasPackages: active.getAliasPathMappings().map(({ aliasName }) => aliasName),
+              mappings: currentAnalysis?.aliasMappings ?? [],
+              scopeRequests: requests,
+            },
             active.getOptions(),
             'build',
           );
@@ -463,6 +475,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
             );
           }
           checkedAnalysis = currentAnalysis;
+          checkedRequests = requests;
           checkedFingerprint = fingerprint;
         };
       }
@@ -544,7 +557,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
         await session.refreshing;
         const fingerprint = active.getResolutionFingerprint();
         const previous = session.environments.get(environment);
-        const { analysis, packageLookups, observedPackagePaths } = build.snapshot();
+        const { analysis, scopeRequests, packageLookups, observedPackagePaths } = build.snapshot();
         const packages = packageLookups?.paths;
         const configuredPaths = configuredLookups?.paths;
         const nativePaths =
@@ -569,7 +582,7 @@ export function depsConflictResolverVitePlugin(options: VitePluginOptions): Plug
           packageCache?.clear();
         }
         if (configured.build.ssr || this.environment?.config.consumer === 'server') {
-          session.verifySsrPolicy?.(analysis, fingerprint);
+          session.verifySsrPolicy?.(analysis, scopeRequests, fingerprint);
         }
         session.fingerprint = fingerprint;
         // Rolldown may retain the path of a package whose alias is temporarily

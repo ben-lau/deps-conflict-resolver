@@ -1,6 +1,6 @@
 import { createFilter, mergeConfig } from 'vite';
 import type { ResolvedConfig, SSROptions } from 'vite';
-import { getAdditionalAliasRequests } from '../../core/scope-projection';
+import type { AliasScopeRequests } from '../../core/planning-types';
 import type { AliasMapping, ResolvedOptions } from '../../types';
 
 interface SsrSettings extends Pick<SSROptions, 'external' | 'noExternal'> {
@@ -39,8 +39,15 @@ export function readSsrSettings(config: ResolvedConfig): SsrSettings {
 
 export function planSsrPolicy(
   { external, noExternal, optimizerExclude }: SsrSettings,
-  aliasPackages: readonly string[],
-  mappings: readonly AliasMapping[],
+  {
+    aliasPackages,
+    mappings,
+    scopeRequests,
+  }: {
+    aliasPackages: readonly string[];
+    mappings: readonly AliasMapping[];
+    scopeRequests?: AliasScopeRequests;
+  },
   {
     includeRedirects,
     excludeRedirects,
@@ -59,12 +66,16 @@ export function planSsrPolicy(
     const excluded = new Set(excludeRedirects?.[mapping.originalName]);
     const included = includeRedirects?.[mapping.originalName] ?? [];
     const requesterPaths = mapping.usedBy.map((path) => path.split('>'));
+    const requests = scopeRequests?.get(mapping.aliasName);
+    const hostEntries = requests?.hostEntries ?? [];
     for (const name of [
       ...mapping.allDependents,
       ...requesterPaths.flat(),
       ...(mapping.workspaceEntryNames ?? []),
       ...included,
-      ...getAdditionalAliasRequests(mapping),
+      ...hostEntries,
+      ...(requests?.hostDependencies ?? []),
+      ...(requests?.transitive ?? []),
     ]) {
       if (!excluded.has(name)) productionPackages.add(name);
     }
@@ -72,7 +83,7 @@ export function planSsrPolicy(
       for (const path of requesterPaths) {
         if (!path.some((name) => excluded.has(name))) optimizerPackages.add(path.join(' > '));
       }
-      for (const name of included) {
+      for (const name of [...included, ...hostEntries]) {
         if (!excluded.has(name)) optimizerPackages.add(name);
       }
     }

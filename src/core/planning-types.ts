@@ -14,6 +14,14 @@ export interface PlannedAliasMapping extends AliasMapping {
   importerPaths: string[];
 }
 
+export interface ScopeRequestNames {
+  readonly hostEntries: readonly string[];
+  readonly hostDependencies: readonly string[];
+  readonly transitive: readonly string[];
+}
+
+export type AliasScopeRequests = ReadonlyMap<string, ScopeRequestNames>;
+
 /** A selected provider and the entry requests whose scope it should cover. */
 export interface AliasGroup {
   aliasName: string;

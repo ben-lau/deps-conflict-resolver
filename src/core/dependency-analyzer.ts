@@ -38,6 +38,7 @@ import {
   type RequiredPeerProviderCheck,
 } from './installed-peer-providers';
 import type {
+  AliasScopeRequests,
   PhysicalPeerConflict,
   PhysicalPeerRequest,
   PlannedAliasMapping,
@@ -64,7 +65,8 @@ export class DependencyAnalyzer {
   async analyze(options?: {
     clearCache?: boolean;
     includeNameProjection?: boolean;
-    includeSsrHostRequests?: boolean;
+    includeHostScopeRequests?: boolean;
+    captureScopeRequests?: (requests: AliasScopeRequests) => void;
     metrics?: PreparationMetrics;
     warnedPeerOverrideSelectors?: Set<string>;
     deferRequiredPeerCheck?: (check: RequiredPeerProviderCheck) => void;
@@ -123,18 +125,24 @@ export class DependencyAnalyzer {
         diagnostics,
         deferRequiredPeerCheck: options?.deferRequiredPeerCheck,
       });
-      const { plans: aliasPlans, diagnostics: planningDiagnostics } = await planAliasVersions(
-        peerConflicts,
-        {
-          graph,
-          inventory,
-          options: this.options,
-          registry: this.registryClient,
-          workspace,
-          watchFiles,
-          ssrHostManifest: options?.includeSsrHostRequests ? this.mainPackageJson : undefined,
-        },
-      );
+      const {
+        plans: aliasPlans,
+        diagnostics: planningDiagnostics,
+        scopeRequests,
+      } = await planAliasVersions(peerConflicts, {
+        graph,
+        inventory,
+        options: this.options,
+        registry: this.registryClient,
+        workspace,
+        watchFiles,
+        scopeRequestHost: options?.captureScopeRequests
+          ? options.includeHostScopeRequests
+            ? this.mainPackageJson
+            : null
+          : undefined,
+      });
+      if (scopeRequests) options?.captureScopeRequests?.(scopeRequests);
       diagnostics.push(...planningDiagnostics);
       const aliasMappings = aliasPlans.map(({ mapping }) => mapping);
       validateInstalledPeerProviders(

@@ -20,6 +20,7 @@ import {
 import type { InstalledDependencyGraph } from './dependency-graph';
 import type { InstalledAlias, InstalledAliasInventory } from './installed-alias-inventory';
 import type {
+  AliasScopeRequests,
   AliasGroup,
   PhysicalPeerConflict,
   PhysicalPeerRequest,
@@ -28,9 +29,9 @@ import type {
 } from './planning-types';
 import type { RegistryClient } from './registry-client';
 import {
+  collectScopeRequestNames,
   getRedirectedPeerRequests,
   projectAliasScopes,
-  recordScopeRequestNames,
 } from './scope-projection';
 import type { WorkspaceDetector } from './workspace-detector';
 
@@ -123,7 +124,8 @@ interface AliasPlanningContext {
   registry: RegistryClient;
   workspace: WorkspaceDetector;
   watchFiles: Set<string>;
-  ssrHostManifest?: PackageJson;
+  /** A null manifest collects only requests already in the graph. */
+  scopeRequestHost?: PackageJson | null;
 }
 
 /** Select aliases and link their peers for one installed graph. */
@@ -136,9 +138,13 @@ export async function planAliasVersions(
     registry,
     workspace,
     watchFiles,
-    ssrHostManifest,
+    scopeRequestHost,
   }: AliasPlanningContext,
-): Promise<{ plans: PlannedAlias[]; diagnostics: ResolverDiagnostic[] }> {
+): Promise<{
+  plans: PlannedAlias[];
+  scopeRequests?: AliasScopeRequests;
+  diagnostics: ResolverDiagnostic[];
+}> {
   const planner = new AliasVersionPlanner(
     graph,
     inventory,
@@ -146,10 +152,10 @@ export async function planAliasVersions(
     registry,
     workspace,
     watchFiles,
-    ssrHostManifest,
+    scopeRequestHost,
   );
-  const plans = await planner.plan(conflicts);
-  return { plans, diagnostics: planner.diagnostics };
+  const result = await planner.plan(conflicts);
+  return { ...result, diagnostics: planner.diagnostics };
 }
 
 class AliasVersionPlanner {
@@ -163,10 +169,12 @@ class AliasVersionPlanner {
     private readonly registry: RegistryClient,
     private readonly workspace: WorkspaceDetector,
     private readonly watchFiles: Set<string>,
-    private readonly ssrHostManifest?: PackageJson,
+    private readonly scopeRequestHost?: PackageJson | null,
   ) {}
 
-  async plan(conflicts: readonly PhysicalPeerConflict[]): Promise<PlannedAlias[]> {
+  async plan(
+    conflicts: readonly PhysicalPeerConflict[],
+  ): Promise<{ plans: PlannedAlias[]; scopeRequests?: AliasScopeRequests }> {
     const plans: PlannedAlias[] = [];
     const usedAliasNames = new Set<string>();
     const versionsByPackage = new Map<string, string[]>();
@@ -206,7 +214,7 @@ class AliasVersionPlanner {
       );
       plans.push(...mappings);
     }
-    if (plans.length === 0) return [];
+    if (plans.length === 0) return { plans };
 
     const link = (candidate: PlannedAlias[]) =>
       planAliasPeerLinks(
@@ -237,18 +245,19 @@ class AliasVersionPlanner {
       );
       if (replacement) ({ plans: resolved, links } = replacement);
     }
-    recordScopeRequestNames(
-      this.graph,
-      resolved,
-      allConflictPackageNames,
-      this.ssrHostManifest && {
-        projectRoot: this.options.projectRoot,
-        manifest: this.ssrHostManifest,
-      },
-    );
+    const scopeRequests =
+      this.scopeRequestHost === undefined
+        ? undefined
+        : collectScopeRequestNames(
+            this.graph,
+            resolved,
+            allConflictPackageNames,
+            this.options.projectRoot,
+            this.scopeRequestHost,
+          );
     links.publish();
     this.diagnostics.push(...links.diagnostics);
-    return resolved;
+    return { plans: resolved, scopeRequests };
   }
 
   private aliasRequestsForConflict({

@@ -12,6 +12,7 @@ import {
   observedLookupManifest,
   observedReadText,
   observedRealpath,
+  withoutDependencyInputs,
   type DependencyInputs,
   type PackageLookups,
 } from './dependency-inputs';
@@ -80,6 +81,12 @@ export function withFileSystemCache<T>(
 export function withoutPackageLookups<T>(task: () => T): T {
   const scope = cacheScope.getStore();
   return scope?.packageLookups ? withFileSystemCache(scope.cache, task) : task();
+}
+
+/** Keep speculative lookups out of the observed inputs and their cache. */
+export function probePackageLookups<T>(task: () => T): T {
+  const cache = createFileSystemCache(getCaches().metrics);
+  return withoutDependencyInputs(() => withFileSystemCache(cache, task));
 }
 
 function getCaches(cache?: FileSystemCache): FileSystemCache {

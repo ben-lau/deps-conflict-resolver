@@ -68,6 +68,45 @@ function fixture(commonjs = false) {
   return { root, entry };
 }
 
+function alternateEntryFixture(commonjs = false) {
+  const { root, entry } = fixture(commonjs);
+  const manifestPath = join(root, 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.dependencies['legacy-alt'] = 'npm:legacy@1.0.0';
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const legacy = join(root, 'node_modules/legacy');
+  symlinkSync(legacy, join(root, 'node_modules/legacy-alt'), 'junction');
+  const legacyEntry = join(legacy, 'index.js');
+  writeFileSync(
+    legacyEntry,
+    readFileSync(legacyEntry, 'utf8') +
+      (commonjs ? '\nexports.entryToken = {};' : '\nexport const entryToken = {};'),
+  );
+  writeFileSync(
+    entry,
+    readFileSync(entry, 'utf8') +
+      (commonjs
+        ? '\nimport alternate from "legacy-alt"; export const alternateVersion = alternate.runtimeVersion; export const sameEntry = legacy.entryToken === alternate.entryToken;'
+        : '\nimport { entryToken } from "legacy"; import { entryToken as alternateToken } from "legacy-alt"; export { runtimeVersion as alternateVersion } from "legacy-alt"; export const sameEntry = entryToken === alternateToken;'),
+  );
+  return { root, entry };
+}
+
+function prepareLinkReplacement(root: string, name: string): () => void {
+  const slot = join(root, 'node_modules', name);
+  const copy = slot + '-copy';
+  const pending = slot + '-next';
+  mkdirSync(copy);
+  for (const file of ['package.json', 'index.js']) {
+    writeFileSync(join(copy, file), readFileSync(join(slot, file)));
+  }
+  symlinkSync(copy, pending, 'junction');
+  return () => {
+    if (process.platform === 'win32') rmSync(slot, { recursive: true });
+    renameSync(pending, slot);
+  };
+}
+
 afterEach(() => {
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
 });
@@ -453,11 +492,17 @@ describe('SSR alias resolution', () => {
     },
   );
 
-  it.each(['unused', 'external', 'exclude'])(
+  it.each(['unused', 'host-declared', 'external', 'exclude'])(
     'avoids forcing an unused native dependency into SSR pre-bundling: %s',
     async (mode) => {
       const { root } = fixture();
       nativeDependency(root);
+      if (mode === 'host-declared') {
+        const path = join(root, 'package.json');
+        const manifest = JSON.parse(readFileSync(path, 'utf8'));
+        manifest.devDependencies = { 'native-addon': '1.0.0' };
+        writeFileSync(path, JSON.stringify(manifest));
+      }
       const server = await createServer({
         root,
         configFile: false,
@@ -568,6 +613,37 @@ describe('SSR alias resolution', () => {
     },
   );
 
+  it.each([false, true])(
+    'loads alternate host entry names as one physical instance in SSR dev with CommonJS=%s',
+    async (commonjs) => {
+      const { root } = alternateEntryFixture(commonjs);
+      const server = await createServer({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        server: { middlewareMode: true, hmr: false },
+        plugins: [
+          depsConflictResolverVitePlugin({
+            dependencies: ['legacy'],
+            offline: true,
+            strict: true,
+            ssr: 'auto',
+          }),
+        ],
+      });
+      try {
+        expect(await server.ssrLoadModule('/entry.js')).toMatchObject({
+          runtimeVersion: '2.7.16',
+          alternateVersion: '2.7.16',
+          hostVersion: '3.0.0',
+          sameEntry: true,
+        });
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
   it('bundles the affected dependencies when SSR auto mode is enabled', async () => {
     const { root, entry } = fixture();
     await build({
@@ -614,21 +690,7 @@ describe('SSR alias resolution', () => {
   });
 
   it('bundles a declared host import of the same physical SSR entry', async () => {
-    const { root, entry } = fixture();
-    const manifestPath = join(root, 'package.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    manifest.dependencies['legacy-alt'] = 'npm:legacy@1.0.0';
-    writeFileSync(manifestPath, JSON.stringify(manifest));
-    symlinkSync(
-      join(root, 'node_modules/legacy'),
-      join(root, 'node_modules/legacy-alt'),
-      'junction',
-    );
-    writeFileSync(
-      entry,
-      readFileSync(entry, 'utf8') +
-        '\nimport { token as alternateToken } from "legacy-alt"; export { runtimeVersion as alternateVersion } from "legacy-alt"; export const sameEntry = token === alternateToken;',
-    );
+    const { root, entry } = alternateEntryFixture();
     await build({
       root,
       configFile: false,
@@ -648,6 +710,56 @@ describe('SSR alias resolution', () => {
     expect(result.alternateVersion).toBe('2.7.16');
     expect(result.hostVersion).toBe('3.0.0');
     expect(result.sameEntry).toBe(true);
+  });
+
+  it.each([
+    { action: 'ignores', name: 'unrelated' },
+    { action: 'rejects', name: 'legacy-alt' },
+  ])('$action a changed $name installation in strict SSR build', async ({ name }) => {
+    const { root, entry } = alternateEntryFixture();
+    const manifestPath = join(root, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.devDependencies = { unrelated: '1.0.0' };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const unused = join(root, 'node_modules/unrelated-store');
+    mkdirSync(unused);
+    writeFileSync(
+      join(unused, 'package.json'),
+      JSON.stringify({ name: 'unrelated', version: '1.0.0' }),
+    );
+    writeFileSync(join(unused, 'index.js'), 'export const unused = true;');
+    symlinkSync(unused, join(root, 'node_modules/unrelated'), 'junction');
+    const replace = prepareLinkReplacement(root, name);
+
+    const building = build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        depsConflictResolverVitePlugin({
+          dependencies: ['legacy'],
+          offline: true,
+          strict: true,
+          ssr: 'auto',
+        }),
+        {
+          name: 'change-dependency-link',
+          buildStart: { order: 'pre', sequential: true, handler: replace },
+        },
+      ],
+      build: { ssr: entry },
+    });
+    const output = join(root, 'dist/entry.js');
+    if (name === 'legacy-alt') {
+      await expect(building).rejects.toThrow(/legacy-alt changed paths/);
+      expect(existsSync(output)).toBe(false);
+    } else {
+      await building;
+      expect(await import(pathToFileURL(output).href)).toMatchObject({
+        alternateVersion: '2.7.16',
+        sameEntry: true,
+      });
+    }
   });
 
   it.for<{ label: string; config: UserConfig; versions: string[] }>([
@@ -744,62 +856,81 @@ describe('SSR alias resolution', () => {
     expect(result.hostVersion).toBe('3.0.0');
   });
 
-  it('preserves the last SSR watch artifact when a request becomes internal', async () => {
-    const { root, entry, declareSecondRequest } = sharedRuntimeFixture();
-    declareSecondRequest(false);
-    const output = join(root, 'dist/entry.js');
-    const watcher = await build({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [
-        depsConflictResolverVitePlugin({
-          dependencies: ['legacy'],
-          offline: true,
-          strict: true,
-          ssr: 'auto',
-        }),
-      ],
-      build: {
-        ssr: entry,
-        watch: { chokidar: { usePolling: true, interval: 30 }, buildDelay: 20 },
+  it.each([
+    {
+      change: 'a request becomes internal',
+      setup: () => {
+        const { root, entry, declareSecondRequest } = sharedRuntimeFixture();
+        declareSecondRequest(false);
+        return { root, entry, update: () => declareSecondRequest(true) };
       },
-    });
-    if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
-    let lastOutput: string | undefined;
-    let edit: ReturnType<typeof setTimeout> | undefined;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const failure = await new Promise<unknown>((resolve, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error('SSR watch did not report a policy change')),
-          3500,
-        );
-        watcher.on('event', (event) => {
-          if (event.code === 'ERROR') {
-            if (lastOutput === undefined) reject(event.error);
-            else resolve(event.error);
-          }
-          if (event.code !== 'END') return;
-          if (lastOutput !== undefined) {
-            reject(new Error('SSR watch published a bundle after the policy changed'));
-            return;
-          }
-          lastOutput = readFileSync(output, 'utf8');
-          edit = setTimeout(() => declareSecondRequest(true), 100);
-        });
+    },
+    {
+      change: 'an alternate host entry changes its physical installation',
+      setup: () => {
+        const { root, entry } = alternateEntryFixture();
+        return { root, entry, update: prepareLinkReplacement(root, 'legacy-alt') };
+      },
+    },
+  ])(
+    'preserves the last SSR watch artifact when $change',
+    async ({ setup }) => {
+      const { root, entry, update } = setup();
+      const output = join(root, 'dist/entry.js');
+      const watcher = await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          depsConflictResolverVitePlugin({
+            dependencies: ['legacy'],
+            offline: true,
+            strict: true,
+            ssr: 'auto',
+          }),
+        ],
+        build: {
+          ssr: entry,
+          watch: { chokidar: { usePolling: true, interval: 30 }, buildDelay: 20 },
+        },
       });
-      expect(failure).toHaveProperty(
-        'message',
-        expect.stringContaining('Restart the Vite watch build to use the new policy'),
-      );
-      expect(readFileSync(output, 'utf8')).toBe(lastOutput);
-    } finally {
-      clearTimeout(timeout);
-      clearTimeout(edit);
-      await watcher.close();
-    }
-  }, 6000);
+      if (!('on' in watcher)) throw new Error('Expected a Vite watcher');
+      let lastOutput: string | undefined;
+      let edit: ReturnType<typeof setTimeout> | undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const failure = await new Promise<unknown>((resolve, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('SSR watch did not report a policy change')),
+            3500,
+          );
+          watcher.on('event', (event) => {
+            if (event.code === 'ERROR') {
+              if (lastOutput === undefined) reject(event.error);
+              else resolve(event.error);
+            }
+            if (event.code !== 'END') return;
+            if (lastOutput !== undefined) {
+              reject(new Error('SSR watch published a bundle after the policy changed'));
+              return;
+            }
+            lastOutput = readFileSync(output, 'utf8');
+            edit = setTimeout(update, 100);
+          });
+        });
+        expect(failure).toHaveProperty(
+          'message',
+          expect.stringContaining('Restart the Vite watch build to use the new policy'),
+        );
+        expect(readFileSync(output, 'utf8')).toBe(lastOutput);
+      } finally {
+        clearTimeout(timeout);
+        clearTimeout(edit);
+        await watcher.close();
+      }
+    },
+    6000,
+  );
 
   it('preserves an existing noExternal=true configuration', async () => {
     const { root } = fixture();

@@ -14,17 +14,23 @@ import {
   createPeerProviderVerifier,
   type RequiredPeerProviderCheck,
 } from './installed-peer-providers';
-import type { PlannedAliasMapping, PlannedAnalysisResult } from './planning-types';
+import type {
+  AliasScopeRequests,
+  PlannedAliasMapping,
+  PlannedAnalysisResult,
+} from './planning-types';
 import { ResolutionError } from './resolution-error';
 
 export interface AnalyzedProject {
   result: PlannedAnalysisResult;
+  scopeRequests?: AliasScopeRequests;
   packageLookups?: PackageLookups;
   peerProviderChecks?: readonly RequiredPeerProviderCheck[];
 }
 
 export interface ResolutionDraft {
   analysis: PlannedAnalysisResult | null;
+  scopeRequests?: AliasScopeRequests;
   packageLookups?: PackageLookups;
   peerProviderChecks?: readonly RequiredPeerProviderCheck[];
   matcher: AliasManager | null;
@@ -58,9 +64,10 @@ export function emptyDraft(installation: InstallReport | null = null): Resolutio
 
 export function setDraftAnalysis(
   draft: ResolutionDraft,
-  { result, packageLookups, peerProviderChecks }: AnalyzedProject,
+  { result, scopeRequests, packageLookups, peerProviderChecks }: AnalyzedProject,
 ): void {
   draft.analysis = result;
+  draft.scopeRequests = scopeRequests;
   draft.packageLookups = packageLookups;
   draft.peerProviderChecks = peerProviderChecks;
 }
@@ -135,18 +142,28 @@ export function inspectGeneration(
   const aliasPaths = draft.matcher?.getAliasPathMappings() ?? [];
   const providers = describeProviders(aliasPaths);
   const mappings = draft.activeMappings
-    .map((mapping) => [
-      mapping.originalName,
-      mapping.aliasName,
-      mapping.resolvedVersion,
-      [...mapping.usedBy].sort(),
-      mapping.workspaceEntryNames ? [...mapping.workspaceEntryNames].sort() : null,
-      [...mapping.allDependents].sort(),
-      [...mapping.importerPaths].sort(),
-      mapping.excludedImporterPaths ? [...mapping.excludedImporterPaths].sort() : null,
-      [...new Set(options.includeRedirects[mapping.originalName])].sort(),
-      [...new Set(options.excludeRedirects[mapping.originalName])].sort(),
-    ])
+    .map((mapping) => {
+      const requests = draft.scopeRequests?.get(mapping.aliasName);
+      return [
+        mapping.originalName,
+        mapping.aliasName,
+        mapping.resolvedVersion,
+        [...mapping.usedBy].sort(),
+        mapping.workspaceEntryNames ? [...mapping.workspaceEntryNames].sort() : null,
+        [...mapping.allDependents].sort(),
+        [...mapping.importerPaths].sort(),
+        mapping.excludedImporterPaths ? [...mapping.excludedImporterPaths].sort() : null,
+        [...new Set(options.includeRedirects[mapping.originalName])].sort(),
+        [...new Set(options.excludeRedirects[mapping.originalName])].sort(),
+        ...(requests
+          ? [
+              [...requests.hostEntries].sort(),
+              [...requests.hostDependencies].sort(),
+              [...requests.transitive].sort(),
+            ]
+          : []),
+      ];
+    })
     .sort((a, b) => String(a[1]).localeCompare(String(b[1])));
   const signature = createHash('sha256')
     .update(JSON.stringify([mappings, providers, draft.peerProviderChecks]))
