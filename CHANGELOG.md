@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.0...v1.7.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **core:** enforce Yarn metadata credential and HTTP policies ([c7e6609](https://github.com/ben-lau/deps-conflict-resolver/commit/c7e6609fb58e79ddbc489cf947e6d34ca09309a2))
+* **core:** follow workspace ownership edges for peer providers ([7621ef9](https://github.com/ben-lau/deps-conflict-resolver/commit/7621ef98468fbcad89f96f4435f36bf5b21fccb9))
+* **core:** honor modern Yarn scoped registries for metadata ([3ac9ed6](https://github.com/ben-lau/deps-conflict-resolver/commit/3ac9ed6ad9afdfb1e3e2d1dd2eacb118f7771c0e))
+* **core:** plan one peer version per physical importer ([ecf0516](https://github.com/ben-lau/deps-conflict-resolver/commit/ecf05167cb2d916b54ec5506ee57739cc8a334dd))
+* **core:** protect peer scopes for shared and hoisted entries ([fbfbef2](https://github.com/ben-lau/deps-conflict-resolver/commit/fbfbef297fff9f6859c9b92d66ac40e7610089ef))
+* **core:** refresh Yarn settings and protect shared peer scopes ([cb215c9](https://github.com/ben-lau/deps-conflict-resolver/commit/cb215c911b31eb966258022045a18c71b6333fc1))
+
 ## [1.7.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.6.3...v1.7.0) (2026-12-02)
 
 
