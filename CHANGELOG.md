@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.0...v1.8.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **core:** align init suggestions across output modes ([154b251](https://github.com/ben-lau/deps-conflict-resolver/commit/154b25170562681aaa18aa0c3f4e3eb8eb7cc9a0))
+* **core:** clarify CLI init guidance and deduplicate actions ([48873c1](https://github.com/ben-lau/deps-conflict-resolver/commit/48873c1c273e87d69e7b21e4ab66e1542fae1e5c))
+* **core:** clarify init entry selection and report config writes ([451be04](https://github.com/ben-lau/deps-conflict-resolver/commit/451be04cb4575c057c5f139e5b59522525d47110))
+* **core:** validate init suggestions before writing config ([2701710](https://github.com/ben-lau/deps-conflict-resolver/commit/2701710b71914f3c302299f24c567f97eb699300))
+
 ## [1.8.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.4...v1.8.0) (2026-12-03)
 
 
