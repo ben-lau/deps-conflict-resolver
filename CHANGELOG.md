@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.1...v1.7.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **core:** deduplicate CLI advice and clarify strict setup ([a47be7b](https://github.com/ben-lau/deps-conflict-resolver/commit/a47be7b93aa812b1145fedb72080cc36940b6dd0))
+* **core:** explain undeclared peers and summarize preparation warnings ([9e8c9b6](https://github.com/ben-lau/deps-conflict-resolver/commit/9e8c9b69ec5c5546d7ce11e414b4debf8619889a))
+* **core:** report verified alias reuse after installation ([b1add58](https://github.com/ben-lau/deps-conflict-resolver/commit/b1add5850b403e47abe7c40490f28db7994667c2))
+* include the changelog in the published package ([aee3045](https://github.com/ben-lau/deps-conflict-resolver/commit/aee3045406ede3486aace5846e6ceb9d3e88cbbb))
+
+
+### Code Refactoring
+
+* **core:** consolidate alias inventory and workspace lookup ([a436a5f](https://github.com/ben-lau/deps-conflict-resolver/commit/a436a5f5b3797ddeaefd7c64facdef80663d8f8c))
+* **vite:** reuse module request parsing for SSR externals ([ed137aa](https://github.com/ben-lau/deps-conflict-resolver/commit/ed137aaaa2ec400e97b2fe2ada65fb9a70412929))
+
 ## [1.7.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.0...v1.7.1) (2026-12-03)
 
 
