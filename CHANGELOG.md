@@ -1,5 +1,54 @@
 # Changelog
 
+## [1.8.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.0...v1.8.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **core:** align init suggestions across output modes ([154b251](https://github.com/ben-lau/deps-conflict-resolver/commit/154b25170562681aaa18aa0c3f4e3eb8eb7cc9a0))
+* **core:** clarify CLI init guidance and deduplicate actions ([48873c1](https://github.com/ben-lau/deps-conflict-resolver/commit/48873c1c273e87d69e7b21e4ab66e1542fae1e5c))
+* **core:** clarify init entry selection and report config writes ([451be04](https://github.com/ben-lau/deps-conflict-resolver/commit/451be04cb4575c057c5f139e5b59522525d47110))
+* **core:** close alias resolution edge cases ([57862b4](https://github.com/ben-lau/deps-conflict-resolver/commit/57862b48cd4521b3337c002430db120bfc03aeba))
+* **core:** deduplicate preparation warnings ([b60f5b6](https://github.com/ben-lau/deps-conflict-resolver/commit/b60f5b61db45094477f8ec2d1c944d117da2b2af))
+* **core:** generate valid fallback alias names ([cc31fd5](https://github.com/ben-lau/deps-conflict-resolver/commit/cc31fd58c1882b0ad1fc5fc441d5248636e9d540))
+* **core:** honor physical exclusions in shared peer diagnostics ([a5e994e](https://github.com/ben-lau/deps-conflict-resolver/commit/a5e994e5e15bc2d7eb9181ee1a8ba34c5a03e9f5))
+* **core:** keep generated aliases valid with an empty prefix ([dcdf7fa](https://github.com/ben-lau/deps-conflict-resolver/commit/dcdf7faf5ed56f064e110ff2b32c9dcf9e4b39cc))
+* **core:** prefix generated aliases that start with a dash ([7b7fb3c](https://github.com/ben-lau/deps-conflict-resolver/commit/7b7fb3c42c8a44697d6f0eeb95cb7bac916c3cea))
+* **core:** preserve verified alias reuse during planning ([f647b3c](https://github.com/ben-lau/deps-conflict-resolver/commit/f647b3c6c9af1d8008681bc1a479650ba7b13e13))
+* **core:** track relevant workspace package lookups ([de3d394](https://github.com/ben-lau/deps-conflict-resolver/commit/de3d39460fcd454496eb023f6b362ea455df8746))
+* **core:** validate init suggestions before writing config ([2701710](https://github.com/ben-lau/deps-conflict-resolver/commit/2701710b71914f3c302299f24c567f97eb699300))
+* **core:** verify native paths for physical alias providers ([fb5a7f6](https://github.com/ben-lau/deps-conflict-resolver/commit/fb5a7f622ba1a2afe660f14e6a3a1cbba9363c06))
+* **utils:** share bare package request parsing ([cfea4f6](https://github.com/ben-lau/deps-conflict-resolver/commit/cfea4f6ac602f386760bfb56c50304a686174ebf))
+* **vite:** include all affected SSR request names ([f243fc1](https://github.com/ben-lau/deps-conflict-resolver/commit/f243fc13846de7437fecfee191a02fd4674f54dd))
+* **vite:** keep SSR entry requests in the preparation snapshot ([adae9db](https://github.com/ben-lau/deps-conflict-resolver/commit/adae9db29aaf0d2f365346af48820e3d27c51201))
+* **vite:** track host requests entering prepared scopes ([e619706](https://github.com/ben-lau/deps-conflict-resolver/commit/e619706696aef6a09184df574591a87cdf77dc47))
+* **vite:** verify build alias providers ([a71680f](https://github.com/ben-lau/deps-conflict-resolver/commit/a71680fb19b9b6ce5d5091d5aeb031b5436f6064))
+* **vite:** verify optimized alias providers ([ea22850](https://github.com/ben-lau/deps-conflict-resolver/commit/ea22850aa36fe43449c58d64ecc7b9d74aed6e8e))
+* **webpack:** isolate state per compiler ([d79c8f9](https://github.com/ben-lau/deps-conflict-resolver/commit/d79c8f912a645a5ebe8873a8cb030fc4b7197a2d))
+* **webpack:** preserve native handling of unresolved redirects ([da86080](https://github.com/ben-lau/deps-conflict-resolver/commit/da86080409f8d82e20bb252e732a6cec81ece01f))
+* **webpack:** respect explicitly ignored entry modules ([d0f5fe8](https://github.com/ben-lau/deps-conflict-resolver/commit/d0f5fe8a88072427f564f864b8df95c4a66c3a92))
+* **webpack:** verify automatic alias providers ([f178e49](https://github.com/ben-lau/deps-conflict-resolver/commit/f178e49d16bc517a4e61361ae249b4bf20d91ac2))
+
+
+### Performance
+
+* **core:** defer name-keyed analysis reports ([836b1e8](https://github.com/ben-lau/deps-conflict-resolver/commit/836b1e870634fca92c89bf67787fa8285fcde6e4))
+
+
+### Code Refactoring
+
+* **core:** centralize installed alias inventory ([26970dd](https://github.com/ben-lau/deps-conflict-resolver/commit/26970dd971f82e1a840adeaf2ef12df7aa465477))
+* **core:** derive CLI suggestions from diagnostics ([ec89f9e](https://github.com/ben-lau/deps-conflict-resolver/commit/ec89f9e95fb185151096c82e6d050c171ac9530f))
+* **core:** extract physical scope projection ([c582af3](https://github.com/ben-lau/deps-conflict-resolver/commit/c582af3eb1c2e1940eaad4f21869897cb15de5c7))
+* **core:** isolate package manager commands ([cea0849](https://github.com/ben-lau/deps-conflict-resolver/commit/cea0849ba11d1483a4dce928161d9ad3bf56295e))
+* **core:** match automatic redirects by physical path ([0b24c5d](https://github.com/ben-lau/deps-conflict-resolver/commit/0b24c5d91d7f707483f2b65bb0fc0de96342debb))
+* **core:** narrow package manifest lookup ([bc3e0b0](https://github.com/ben-lau/deps-conflict-resolver/commit/bc3e0b0c5f8f830bb4dce5c8cb93fb0adc2fd959))
+* **core:** publish complete preparation generations ([5952a37](https://github.com/ben-lau/deps-conflict-resolver/commit/5952a370f1b34accd6f4973229c91b4200ab90d9))
+* **core:** remove unused internal code ([8295227](https://github.com/ben-lau/deps-conflict-resolver/commit/829522752908c0b1e9030f183111b7e56f6ab9a9))
+* **core:** require physical paths in alias plans ([fdecae0](https://github.com/ben-lau/deps-conflict-resolver/commit/fdecae03c927baaa21ff6dd51bc21e79841fb2b9))
+* **core:** separate alias version planning ([2e1f38a](https://github.com/ben-lau/deps-conflict-resolver/commit/2e1f38a71fba0622e7d351c27101217dad506cb2))
+* **vite:** use native esbuild resolution ([9093293](https://github.com/ben-lau/deps-conflict-resolver/commit/9093293a2e3113e7e5de922746a4e0c5e8051b0c))
+
 ## [1.8.0](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.7.4...v1.8.0) (2026-12-03)
 
 
