@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.8.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.1...v1.8.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **core:** align workspace exclusions with package managers ([719dbc6](https://github.com/ben-lau/deps-conflict-resolver/commit/719dbc62f16f313ab906e5d7a7d5e2bb6190ec97))
+* **core:** preserve npm alias peer target identity ([015df04](https://github.com/ben-lau/deps-conflict-resolver/commit/015df0434c98ada53ccc80eb3209ab04373e1a5b))
+* **core:** validate explicit CLI project directories ([6778390](https://github.com/ben-lau/deps-conflict-resolver/commit/6778390a5cce129d2f17c61ac462c3f89d5b8efb))
+* **core:** verify workspace peer membership ([0dd0146](https://github.com/ben-lau/deps-conflict-resolver/commit/0dd0146f279c0f1f9ee933446beaba990a1e0a50))
+* include linked guides in the package ([8505325](https://github.com/ben-lau/deps-conflict-resolver/commit/8505325238883a725520a184c9db4ee107e3446e))
+* **vite:** clarify optimizer timings and summarize preparation warnings ([31e10e4](https://github.com/ben-lau/deps-conflict-resolver/commit/31e10e4a324451fb1ec77fa9df43596f52d02728))
+
+
+### Performance
+
+* **core:** reuse observed package lookups during preparation ([67c8b0c](https://github.com/ben-lau/deps-conflict-resolver/commit/67c8b0cebab9377d3b059fe36e9b03dd8b998fac))
+* **utils:** scope cached Node lookup lists to preparation ([3e87b46](https://github.com/ben-lau/deps-conflict-resolver/commit/3e87b46c1836c06ebec9634a900f063ca859813d))
+
+
+### Code Refactoring
+
+* **core:** make alias selections and adapter preparation explicit ([2a14125](https://github.com/ben-lau/deps-conflict-resolver/commit/2a14125dc3dad5cfa22b16ce94ac70f82e1aa107))
+
 ## [1.8.1](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.0...v1.8.1) (2027-05-07)
 
 
