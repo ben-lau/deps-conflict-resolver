@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.2...v1.8.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **core:** validate project directories before preparation ([e38ed51](https://github.com/ben-lau/deps-conflict-resolver/commit/e38ed51080bb8ae6bcc89b291628698f813c8afd))
+
 ## [1.8.2](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.1...v1.8.2) (2026-12-10)
 
 
