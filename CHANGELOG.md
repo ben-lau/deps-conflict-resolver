@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.4](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.3...v1.8.4) (2026-12-13)
+
+
+### Performance
+
+* **utils:** reuse verified directories during package resolution ([0cce0a8](https://github.com/ben-lau/deps-conflict-resolver/commit/0cce0a80f1692b97e6e9c6dcb585bd3bd8c71952))
+
 ## [1.8.3](https://github.com/ben-lau/deps-conflict-resolver/compare/v1.8.2...v1.8.3) (2026-12-13)
 
 
